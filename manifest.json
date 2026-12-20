@@ -1,0 +1,9 @@
+{
+  "name": "Taiko Trainer Pro",
+  "short_name": "Taiko Trainer",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#1e1e1e",
+  "theme_color": "#1e1e1e",
+  "orientation": "any"
+}

@@ -1,0 +1,1241 @@
+import json
+import math
+import os
+import threading
+from collections import deque
+from dataclasses import dataclass, field
+import tkinter as tk
+from tkinter import messagebox, ttk
+
+import numpy as np
+import sounddevice as sd
+
+MIN_BPM = 35.0
+MAX_BPM = 440.0
+SILENCE_RESET_SEC = 2.5
+CONFIG_FILE = "taiko_config.json"
+
+RUDIMENTS = {
+    "don": {"beats": 1, "counts_per_beat": 4, "clicks": [0]},
+    "doko": {"beats": 1, "counts_per_beat": 4, "clicks": [0, 2]},
+    "hayashi": {"beats": 1, "counts_per_beat": 3, "clicks": [0, 2]},
+    "don-doko": {"beats": 2, "counts_per_beat": 4, "clicks": [0, 4, 6]},
+    "don-doko-don-don": {"beats": 4, "counts_per_beat": 4, "clicks": [0, 4, 6, 8, 12]},
+    "yokaate": {"beats": 2, "counts_per_beat": 4, "clicks": [0, 2, 6]},
+    "yokaataate": {"beats": 3, "counts_per_beat": 4, "clicks": [0, 2, 6, 10]},
+}
+
+
+def design_biquad_butterworth(fc: float, fs: float, btype: str):
+    """Returns (b0, b1, b2, a1, a2) for a 2nd-order Butterworth LPF or HPF."""
+    w0 = 2.0 * math.pi * fc / fs
+    cos_w0 = math.cos(w0)
+    alpha = math.sin(w0) / math.sqrt(2.0)
+    a0 = 1.0 + alpha
+    if btype == "low":
+        b0 = (1.0 - cos_w0) * 0.5 / a0
+        b1 = (1.0 - cos_w0) / a0
+        b2 = b0
+    else:  # "high"
+        b0 = (1.0 + cos_w0) * 0.5 / a0
+        b1 = -(1.0 + cos_w0) / a0
+        b2 = b0
+    a1 = (-2.0 * cos_w0) / a0
+    a2 = (1.0 - alpha) / a0
+    return (b0, b1, b2, a1, a2)
+
+
+def apply_biquad_cascade_array(arr: np.ndarray, hp_coeffs, lp_coeffs) -> np.ndarray:
+    """Offline bandpass filter (HPF -> LPF) for calibration without SciPy."""
+    hb0, hb1, hb2, ha1, ha2 = hp_coeffs
+    lb0, lb1, lb2, la1, la2 = lp_coeffs
+    hz1 = hz2 = lz1 = lz2 = 0.0
+    out = [0.0] * len(arr)
+    for i, x in enumerate(arr.tolist()):
+        yh = hb0 * x + hz1
+        hz1 = hb1 * x - ha1 * yh + hz2
+        hz2 = hb2 * x - ha2 * yh
+        yl = lb0 * yh + lz1
+        lz1 = lb1 * yh - la1 * yl + lz2
+        lz2 = lb2 * yh - la2 * yl
+        out[i] = yl
+    return np.array(out, dtype=np.float64)
+
+
+@dataclass
+class MetronomeState:
+    running: bool = False
+    bpm: float | None = None
+    samples_until_next_count: float = 0.0
+    current_count_index: int = 0
+    active_clicks: list = field(default_factory=list)  # [sample_ptr, is_accent]
+    visual_anchor_sample: float = 0.0
+
+
+class AudioVisualizerGUI:
+    def __init__(self, master):
+        self.master = master
+        self.master.title("Taiko Trainer Pro")
+        self.master.configure(bg="#1e1e1e")
+        self.master.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        # --- Audio & Buffer Settings ---
+        self.samplerate = 44100
+        self.blocksize = 256
+        self.window_sec = 5.0
+        self.blocks_in_window = int((self.window_sec * self.samplerate) / self.blocksize)
+        self.max_grid_lines = int(math.ceil((MAX_BPM / 60.0) * self.window_sec)) + 4
+
+        self.vis_queue = deque(maxlen=128)
+        self.stream = None
+        self.plot_after_id = None
+
+        self.state_lock = threading.Lock()
+        self.metro = MetronomeState()
+        self.pending_ui_bpm: float | None = None
+
+        # --- 3-Beat Pre-Calculation State (guarded by state_lock) ---
+        self.armed_bpm: float | None = None
+        self.predicted_beat4_sample: float | None = None
+
+        # --- Persistent Settings ---
+        self.config = self._load_config()
+        self.threshold_var = tk.DoubleVar(value=self.config.get("threshold", 0.07))
+        self.roundtrip_ms_var = tk.DoubleVar(value=self.config.get("roundtrip_ms", 40.0))
+
+        # Plain-float mirrors read safely inside duplex_callback
+        self.threshold = float(self.threshold_var.get())
+        self.roundtrip_ms = float(self.roundtrip_ms_var.get())
+
+        # --- Audio Device Selection State ---
+        self.hostapi_var = tk.StringVar()
+        self.input_dev_var = tk.StringVar()
+        self.output_dev_var = tk.StringVar()
+        self.hostapi_map: dict[str, int] = {}
+        self.input_dev_map: dict[str, int] = {}
+        self.output_dev_map: dict[str, int] = {}
+
+        # --- 3-Chirp Calibration State ---
+        self.calibrating = False
+        self.cal_done_pending = False
+        self.cal_play_ptr = 0
+        self.cal_rec_ptr = 0
+        self.cal_preroll_samples = int(self.samplerate * 0.40)
+        self.cal_spacing_samples = int(self.samplerate * 0.65)
+        self.cal_num_chirps = 3
+        self.cal_probe = np.array([], dtype=np.float32)
+        self.cal_play_buf = np.array([], dtype=np.float32)
+        self.cal_record_buf = np.array([], dtype=np.float32)
+        self.cal_hp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
+        self.cal_lp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
+
+        # --- Rudiment Selection ---
+        self.rudiment_var = tk.StringVar(value="don")
+        self.target_rudiment = "don"
+        self.active_rudiment = "don"
+
+        # --- Real-Time Biquad Bandpass & Envelope Follower State ---
+        self.hp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
+        self.lp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
+        self.hp_z1 = self.hp_z2 = 0.0
+        self.lp_z1 = self.lp_z2 = 0.0
+        self.env_decay = 0.996
+        self.env_alpha = 0.004
+        self.env_val = 0.0
+        self.click_sound = np.array([], dtype=np.float32)
+        self.accent_sound = np.array([], dtype=np.float32)
+
+        # --- Onset Detection State ---
+        self.total_samples = 0
+        self.min_peak_dist = int(self.samplerate * 60.0 / (MAX_BPM * 1.25))
+        self.last_peak_sample = -self.min_peak_dist
+        self.in_hit = False
+        self.detected_peaks = deque(maxlen=64)
+        self.bpmvar = tk.StringVar(value="--- BPM")
+        self.driver_info_var = tk.StringVar(value="")
+
+        # --- Native Canvas Plot Buffers ---
+        self.plot_env = np.zeros(self.blocks_in_window, dtype=np.float32)
+        self.plot_peaks = np.zeros(self.blocks_in_window, dtype=np.float32)
+        self.canvas_w = 840
+        self.canvas_h = 260
+
+        self.create_widgets()
+        self._recompute_dsp_filters()
+        self._populate_audio_devices(use_saved=True)
+        self.master.bind("<space>", self.reset_listen_state)
+
+    # -------------------------------------------------------------------------
+    # Audio Device Discovery & Selection
+    # -------------------------------------------------------------------------
+    def _populate_audio_devices(self, use_saved=False):
+        try:
+            hostapis = sd.query_hostapis()
+            devices = sd.query_devices()
+        except Exception as e:
+            self.driver_info_var.set(f"Audio query error: {e}")
+            return
+
+        valid_apis: list[tuple[str, int]] = []
+        for api_idx, api in enumerate(hostapis):
+            has_in = any(d["hostapi"] == api_idx and d["max_input_channels"] > 0 for d in devices)
+            has_out = any(d["hostapi"] == api_idx and d["max_output_channels"] > 0 for d in devices)
+            if has_in and has_out:
+                valid_apis.append((api["name"], api_idx))
+
+        if not valid_apis:
+            valid_apis = [(api["name"], i) for i, api in enumerate(hostapis)]
+
+        self.hostapi_map = {name: idx for name, idx in valid_apis}
+        api_names = [name for name, _ in valid_apis]
+        self.hostapi_combo["values"] = api_names
+
+        if not api_names:
+            self.hostapi_var.set("")
+            self.input_dev_combo["values"] = []
+            self.output_dev_combo["values"] = []
+            return
+
+        chosen_api = None
+        if use_saved:
+            saved_api = self.config.get("hostapi_name")
+            if saved_api in self.hostapi_map:
+                chosen_api = saved_api
+        elif self.hostapi_var.get() in self.hostapi_map:
+            chosen_api = self.hostapi_var.get()
+
+        if chosen_api is None:
+            for preferred in ("WASAPI", "Core Audio", "ASIO", "ALSA"):
+                match = next((n for n in api_names if preferred.lower() in n.lower()), None)
+                if match:
+                    chosen_api = match
+                    break
+
+        if chosen_api is None:
+            default_api_name = hostapis[sd.default.hostapi]["name"]
+            chosen_api = default_api_name if default_api_name in self.hostapi_map else api_names[0]
+
+        self.hostapi_var.set(chosen_api)
+        self._populate_devices_for_api(use_saved=use_saved)
+
+    def _populate_devices_for_api(self, use_saved=False):
+        api_name = self.hostapi_var.get()
+        if api_name not in self.hostapi_map:
+            return
+
+        api_idx = self.hostapi_map[api_name]
+        api_info = sd.query_hostapis(api_idx)
+        devices = sd.query_devices()
+
+        self.input_dev_map.clear()
+        self.output_dev_map.clear()
+        in_labels = []
+        out_labels = []
+
+        for dev_idx, dev in enumerate(devices):
+            if dev["hostapi"] != api_idx:
+                continue
+            sr = int(dev["default_samplerate"])
+            label = f"{dev_idx}: {dev['name']} ({sr} Hz)"
+            if dev["max_input_channels"] > 0:
+                self.input_dev_map[label] = dev_idx
+                in_labels.append(label)
+            if dev["max_output_channels"] > 0:
+                self.output_dev_map[label] = dev_idx
+                out_labels.append(label)
+
+        self.input_dev_combo["values"] = in_labels
+        self.output_dev_combo["values"] = out_labels
+
+        self.input_dev_var.set(
+            self._match_device_label(
+                in_labels, self.input_dev_map,
+                self.config.get("input_device_name") if use_saved else None,
+                api_info.get("default_input_device", -1), devices,
+            )
+        )
+        self.output_dev_var.set(
+            self._match_device_label(
+                out_labels, self.output_dev_map,
+                self.config.get("output_device_name") if use_saved else None,
+                api_info.get("default_output_device", -1), devices,
+            )
+        )
+        self._update_driver_status_preview()
+
+    @staticmethod
+    def _match_device_label(labels, dev_map, saved_name, default_idx, devices):
+        if not labels:
+            return ""
+        if saved_name:
+            for lbl in labels:
+                if devices[dev_map[lbl]]["name"] == saved_name:
+                    return lbl
+        if default_idx >= 0:
+            for lbl in labels:
+                if dev_map[lbl] == default_idx:
+                    return lbl
+        return labels[0]
+
+    def on_hostapi_change(self, _event=None):
+        self._populate_devices_for_api(use_saved=False)
+        self._save_config()
+
+    def on_device_change(self, _event=None):
+        self._update_driver_status_preview()
+        self._save_config()
+
+    def refresh_audio_devices(self):
+        if self.stream is not None:
+            messagebox.showinfo("Stop Audio First", "Click STOP before refreshing audio devices.")
+            return
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:
+            pass
+        self._populate_audio_devices(use_saved=True)
+
+    def _update_driver_status_preview(self):
+        api_name = self.hostapi_var.get() or "Default"
+        self.driver_info_var.set(f"Driver: {api_name} (stopped)")
+
+    def _get_stream_kwargs(self):
+        api_name = self.hostapi_var.get()
+        in_label = self.input_dev_var.get()
+        out_label = self.output_dev_var.get()
+
+        if in_label not in self.input_dev_map or out_label not in self.output_dev_map:
+            raise RuntimeError("Please select both a valid Input and Output audio device.")
+
+        in_dev = self.input_dev_map[in_label]
+        out_dev = self.output_dev_map[out_label]
+        in_sr = int(sd.query_devices(in_dev)["default_samplerate"])
+        out_sr = int(sd.query_devices(out_dev)["default_samplerate"])
+
+        extra_settings = None
+        if "WASAPI" in api_name:
+            try:
+                extra_settings = sd.WasapiSettings(exclusive=False, auto_convert=True)
+            except TypeError:
+                extra_settings = sd.WasapiSettings(exclusive=False)
+
+        candidate_rates = []
+        for sr in (out_sr, in_sr, 48000, 44100):
+            if sr > 0 and sr not in candidate_rates:
+                candidate_rates.append(sr)
+
+        chosen_sr = out_sr if out_sr > 0 else 44100
+        for sr in candidate_rates:
+            try:
+                sd.check_input_settings(
+                    device=in_dev, samplerate=sr, channels=1, dtype="float32",
+                    extra_settings=extra_settings,
+                )
+                sd.check_output_settings(
+                    device=out_dev, samplerate=sr, channels=1, dtype="float32",
+                    extra_settings=extra_settings,
+                )
+                chosen_sr = sr
+                break
+            except Exception:
+                continue
+
+        self.samplerate = chosen_sr
+        kwargs = {
+            "device": (in_dev, out_dev),
+            "samplerate": chosen_sr,
+            "blocksize": self.blocksize,
+            "channels": 1,
+            "dtype": "float32",
+            "latency": "low",
+            "callback": self.duplex_callback,
+        }
+        if extra_settings is not None:
+            kwargs["extra_settings"] = extra_settings
+
+        self.driver_info_var.set(f"Driver: {api_name} | {chosen_sr} Hz")
+        return kwargs
+
+    # -------------------------------------------------------------------------
+    # DSP Filter, Click Sound & Calibration Builders (Zero SciPy)
+    # -------------------------------------------------------------------------
+    def _recompute_dsp_filters(self):
+        self.blocks_in_window = int((self.window_sec * self.samplerate) / self.blocksize)
+        self.min_peak_dist = int(self.samplerate * 60.0 / (MAX_BPM * 1.25))
+
+        # Taiko bachi attack transient band (800–6000 Hz), safely clamped below Nyquist
+        lowcut = min(800.0, 0.15 * self.samplerate)
+        highcut = min(6000.0, 0.45 * self.samplerate)
+        self.hp_coeffs = design_biquad_butterworth(lowcut, self.samplerate, "high")
+        self.lp_coeffs = design_biquad_butterworth(highcut, self.samplerate, "low")
+        self.hp_z1 = self.hp_z2 = 0.0
+        self.lp_z1 = self.lp_z2 = 0.0
+
+        # 6 ms 1-pole envelope follower
+        self.env_decay = math.exp(-1.0 / (0.006 * self.samplerate))
+        self.env_alpha = 1.0 - self.env_decay
+        self.env_val = 0.0
+
+        # Dedicated filter for 800–4500 Hz calibration chirp cross-correlation
+        cal_low = min(600.0, 0.12 * self.samplerate)
+        cal_high = min(5000.0, 0.45 * self.samplerate)
+        self.cal_hp_coeffs = design_biquad_butterworth(cal_low, self.samplerate, "high")
+        self.cal_lp_coeffs = design_biquad_butterworth(cal_high, self.samplerate, "low")
+
+        # Crisp 60 ms Click & Accent Waveforms with smooth 2 ms fade-out
+        duration = 0.06
+        n_click = int(self.samplerate * duration)
+        t = np.linspace(0, duration, n_click, endpoint=False)
+        fade_len = max(1, int(0.002 * self.samplerate))
+        fade_out = np.ones(n_click, dtype=np.float64)
+        fade_out[-fade_len:] = np.linspace(1.0, 0.0, fade_len)
+
+        self.click_sound = (
+            0.45 * (np.sin(2 * np.pi * 800 * t) + 0.5 * np.sin(2 * np.pi * 1600 * t))
+            * np.exp(-t * 50) * fade_out
+        ).astype(np.float32)
+        self.accent_sound = (
+            0.70 * (np.sin(2 * np.pi * 1100 * t) + 0.5 * np.sin(2 * np.pi * 2200 * t))
+            * np.exp(-t * 45) * fade_out
+        ).astype(np.float32)
+
+        # 3-chirp calibration sequence with 0.40 s silent pre-roll
+        self.cal_preroll_samples = int(self.samplerate * 0.40)
+        self.cal_spacing_samples = int(self.samplerate * 0.65)
+        self.cal_num_chirps = 3
+        self.cal_probe = self._build_calibration_probe()
+        self.cal_play_buf = self._build_calibration_sequence()
+        self.cal_record_buf = np.zeros(len(self.cal_play_buf), dtype=np.float32)
+
+        self.plot_env = np.zeros(self.blocks_in_window, dtype=np.float32)
+        self.plot_peaks = np.zeros(self.blocks_in_window, dtype=np.float32)
+        self._redraw_canvas(locked=False, active_bpm=None, vis_anchor=0.0)
+
+    def _build_calibration_probe(self):
+        dur = 0.06
+        t = np.linspace(0, dur, int(self.samplerate * dur), endpoint=False)
+        f0 = 800.0
+        f1 = min(4500.0, 0.42 * self.samplerate)
+        phase = 2 * np.pi * (f0 * t + 0.5 * (f1 - f0) * (t ** 2) / dur)
+        window = np.hanning(len(t))
+        return (0.90 * np.sin(phase) * window).astype(np.float32)
+
+    def _build_calibration_sequence(self):
+        total_len = self.cal_preroll_samples + self.cal_num_chirps * self.cal_spacing_samples
+        seq = np.zeros(total_len, dtype=np.float32)
+        for k in range(self.cal_num_chirps):
+            start = self.cal_preroll_samples + k * self.cal_spacing_samples
+            seq[start:start + len(self.cal_probe)] = self.cal_probe
+        return seq
+
+    # -------------------------------------------------------------------------
+    # 3-Chirp Median-Consensus Auto-Calibration (Pure NumPy FFT + Analytic Env)
+    # -------------------------------------------------------------------------
+    def trigger_auto_calibration(self):
+        if self.stream is None:
+            messagebox.showinfo("Start Audio First", "Click START before running Auto-Calibrate.")
+            return
+        with self.state_lock:
+            self.metro = MetronomeState(running=False, bpm=None)
+            self.armed_bpm = None
+            self.predicted_beat4_sample = None
+            self.detected_peaks.clear()
+            self.cal_play_ptr = 0
+            self.cal_rec_ptr = 0
+            self.cal_record_buf.fill(0)
+            self.cal_done_pending = False
+            self.calibrating = True
+        self.bpmvar.set("CALIBRATING...")
+
+    def _finish_calibration(self):
+        rec_filtered = apply_biquad_cascade_array(
+            self.cal_record_buf, self.cal_hp_coeffs, self.cal_lp_coeffs
+        )
+        probe_filtered = apply_biquad_cascade_array(
+            self.cal_probe, self.cal_hp_coeffs, self.cal_lp_coeffs
+        )
+
+        min_lag = int(0.010 * self.samplerate)
+        max_lag = int(0.550 * self.samplerate)
+        probe_len = len(probe_filtered)
+        seg_len = probe_len + max_lag
+
+        nfft = 1 << (seg_len + probe_len - 2).bit_length()
+        probe_fft_conj = np.conj(np.fft.fft(probe_filtered, n=nfft))
+
+        # Analytic-signal (Hilbert) frequency-domain multiplier
+        hilb_mult = np.zeros(nfft, dtype=np.float64)
+        hilb_mult[0] = 1.0
+        hilb_mult[nfft // 2] = 1.0
+        hilb_mult[1:nfft // 2] = 2.0
+
+        norm_envelopes = []
+        indiv_lags = []
+
+        for k in range(self.cal_num_chirps):
+            start = self.cal_preroll_samples + k * self.cal_spacing_samples
+            seg = rec_filtered[start:start + seg_len]
+            if len(seg) < seg_len:
+                continue
+            seg_fft = np.fft.fft(seg, n=nfft)
+            analytic_corr = np.fft.ifft(seg_fft * probe_fft_conj * hilb_mult)
+            env = np.abs(analytic_corr[min_lag:max_lag])
+            noise_floor = float(np.median(env)) + 1e-9
+            norm_envelopes.append(env / noise_floor)
+            indiv_lags.append(int(np.argmax(env)) + min_lag)
+
+        if len(norm_envelopes) < 2:
+            self.bpmvar.set("CAL FAILED")
+            return
+
+        consensus_env = np.median(np.vstack(norm_envelopes), axis=0)
+        peak_lag = int(np.argmax(consensus_env)) + min_lag
+        peak_snr = float(np.max(consensus_env))
+
+        tol_samples = int(0.005 * self.samplerate)
+        agree_count = sum(1 for lag in indiv_lags if abs(lag - peak_lag) <= tol_samples)
+
+        if peak_snr < 3.5 or agree_count < 2:
+            self.bpmvar.set("CAL FAILED (LOW SNR)")
+            messagebox.showwarning(
+                "Calibration Weak or Inconsistent",
+                "Could not reliably lock onto the 3 calibration chirps.\n\n"
+                "Tips:\n"
+                "• Turn up speaker volume and stay quiet during the ~2.4s sweep.\n"
+                "• On Windows, turn OFF 'Audio Enhancements' / Echo Cancellation\n"
+                "  on your Microphone and Speakers in Sound Settings.",
+            )
+            return
+
+        measured_ms = round((peak_lag / self.samplerate) * 1000.0, 1)
+        self.roundtrip_ms_var.set(measured_ms)
+        self.roundtrip_ms = measured_ms
+        self._save_config()
+        self.bpmvar.set(f"CAL: {measured_ms:.1f} ms")
+        self.master.after(1200, self.reset_listen_state)
+
+    # -------------------------------------------------------------------------
+    # Config Persistence
+    # -------------------------------------------------------------------------
+    def _load_config(self):
+        if os.path.exists(CONFIG_FILE):
+            try:
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {"threshold": 0.07, "roundtrip_ms": 40.0}
+
+    def _save_config(self):
+        in_name = None
+        out_name = None
+        try:
+            devices = sd.query_devices()
+            in_lbl = self.input_dev_var.get()
+            out_lbl = self.output_dev_var.get()
+            if in_lbl in self.input_dev_map:
+                in_name = devices[self.input_dev_map[in_lbl]]["name"]
+            if out_lbl in self.output_dev_map:
+                out_name = devices[self.output_dev_map[out_lbl]]["name"]
+        except Exception:
+            pass
+
+        data = {
+            "threshold": round(float(self.threshold_var.get()), 4),
+            "roundtrip_ms": round(float(self.roundtrip_ms_var.get()), 1),
+            "hostapi_name": self.hostapi_var.get() or None,
+            "input_device_name": in_name,
+            "output_device_name": out_name,
+        }
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    # -------------------------------------------------------------------------
+    # UI Construction (Pure Tkinter + Native Canvas)
+    # -------------------------------------------------------------------------
+    def create_widgets(self):
+        header = tk.Frame(self.master, bg="#1e1e1e")
+        header.pack(pady=(12, 4), fill=tk.X)
+
+        tk.Label(
+            header, text="TAIKO TRAINER", fg="#00FF41", bg="#1e1e1e",
+            font=("Arial", 20, "bold"),
+        ).pack()
+
+        self.bpmlabel = tk.Label(
+            header, textvariable=self.bpmvar, fg="white", bg="#1e1e1e",
+            font=("Arial", 18, "bold"),
+        )
+        self.bpmlabel.pack(pady=2)
+
+        tk.Label(
+            header, textvariable=self.driver_info_var, fg="#888888", bg="#1e1e1e",
+            font=("Arial", 8),
+        ).pack()
+
+        led_frame = tk.Frame(header, bg="#1e1e1e")
+        led_frame.pack(pady=4)
+        self.leds = []
+        for _ in range(4):
+            lbl = tk.Label(led_frame, text="●", fg="#444444", bg="#1e1e1e", font=("Arial", 16))
+            lbl.pack(side=tk.LEFT, padx=6)
+            self.leds.append(lbl)
+
+        # --- Audio Device Selector ---
+        dev_frame = tk.LabelFrame(
+            self.master, text=" Audio Interface ", fg="#cccccc", bg="#1e1e1e",
+            font=("Arial", 9, "bold"), padx=10, pady=6, bd=1, relief=tk.GROOVE,
+        )
+        dev_frame.pack(pady=4, padx=20, fill=tk.X)
+
+        tk.Label(dev_frame, text="API:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)).grid(
+            row=0, column=0, sticky="w", padx=(0, 4)
+        )
+        self.hostapi_combo = ttk.Combobox(
+            dev_frame, textvariable=self.hostapi_var, state="readonly", width=18, font=("Arial", 9)
+        )
+        self.hostapi_combo.grid(row=0, column=1, padx=(0, 10), sticky="ew")
+        self.hostapi_combo.bind("<<ComboboxSelected>>", self.on_hostapi_change)
+
+        tk.Label(dev_frame, text="Input:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)).grid(
+            row=0, column=2, sticky="w", padx=(0, 4)
+        )
+        self.input_dev_combo = ttk.Combobox(
+            dev_frame, textvariable=self.input_dev_var, state="readonly", width=26, font=("Arial", 9)
+        )
+        self.input_dev_combo.grid(row=0, column=3, padx=(0, 10), sticky="ew")
+        self.input_dev_combo.bind("<<ComboboxSelected>>", self.on_device_change)
+
+        tk.Label(dev_frame, text="Output:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)).grid(
+            row=0, column=4, sticky="w", padx=(0, 4)
+        )
+        self.output_dev_combo = ttk.Combobox(
+            dev_frame, textvariable=self.output_dev_var, state="readonly", width=26, font=("Arial", 9)
+        )
+        self.output_dev_combo.grid(row=0, column=5, padx=(0, 8), sticky="ew")
+        self.output_dev_combo.bind("<<ComboboxSelected>>", self.on_device_change)
+
+        self.refresh_dev_btn = tk.Button(
+            dev_frame, text="Refresh", command=self.refresh_audio_devices,
+            bg="#444444", fg="white", font=("Arial", 8, "bold"), padx=6,
+        )
+        self.refresh_dev_btn.grid(row=0, column=6)
+
+        dev_frame.columnconfigure(3, weight=1)
+        dev_frame.columnconfigure(5, weight=1)
+
+        # --- Manual BPM & Rudiment Controls ---
+        controls_frame = tk.Frame(self.master, bg="#1e1e1e")
+        controls_frame.pack(pady=6)
+
+        tk.Label(
+            controls_frame, text="Manual BPM:", fg="white", bg="#1e1e1e", font=("Arial", 10)
+        ).pack(side=tk.LEFT, padx=5)
+        self.manual_bpm_entry = tk.Entry(
+            controls_frame, width=7, font=("Arial", 11), justify="center"
+        )
+        self.manual_bpm_entry.pack(side=tk.LEFT, padx=4)
+        self.manual_bpm_entry.bind("<Return>", self.apply_manual_bpm)
+
+        tk.Button(
+            controls_frame, text="Apply", command=self.apply_manual_bpm,
+            bg="#007bff", fg="white", font=("Arial", 9, "bold"), padx=6,
+        ).pack(side=tk.LEFT, padx=4)
+
+        tk.Label(
+            controls_frame, text="Rudiment:", fg="white", bg="#1e1e1e", font=("Arial", 10)
+        ).pack(side=tk.LEFT, padx=(16, 5))
+        self.rudiment_combo = ttk.Combobox(
+            controls_frame, textvariable=self.rudiment_var,
+            values=list(RUDIMENTS.keys()), state="readonly", width=18, font=("Arial", 10),
+        )
+        self.rudiment_combo.pack(side=tk.LEFT, padx=4)
+        self.rudiment_combo.bind("<<ComboboxSelected>>", self.on_rudiment_change)
+
+        # --- Threshold & Latency Sliders ---
+        sliders_frame = tk.Frame(self.master, bg="#1e1e1e")
+        sliders_frame.pack(pady=4, fill=tk.X, padx=25)
+
+        tk.Label(
+            sliders_frame, text="Mic Threshold:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)
+        ).grid(row=0, column=0, sticky="w")
+        self.thresh_slider = tk.Scale(
+            sliders_frame, from_=0.01, to=0.45, resolution=0.005, orient=tk.HORIZONTAL,
+            variable=self.threshold_var, bg="#1e1e1e", fg="white", highlightthickness=0,
+            troughcolor="#333333", length=160, command=self._on_slider_change,
+        )
+        self.thresh_slider.grid(row=0, column=1, padx=(5, 15))
+
+        tk.Label(
+            sliders_frame, text="Round-Trip Latency (ms):", fg="#cccccc", bg="#1e1e1e",
+            font=("Arial", 9),
+        ).grid(row=0, column=2, sticky="w")
+        self.cal_slider = tk.Scale(
+            sliders_frame, from_=0.0, to=550.0, resolution=1.0, orient=tk.HORIZONTAL,
+            variable=self.roundtrip_ms_var, bg="#1e1e1e", fg="white", highlightthickness=0,
+            troughcolor="#333333", length=160, command=self._on_slider_change,
+        )
+        self.cal_slider.grid(row=0, column=3, padx=5)
+
+        self.cal_btn = tk.Button(
+            sliders_frame, text="Auto-Calibrate", command=self.trigger_auto_calibration,
+            bg="#6f42c1", fg="white", font=("Arial", 9, "bold"), padx=8, state=tk.DISABLED,
+        )
+        self.cal_btn.grid(row=0, column=4, padx=(10, 0))
+
+        # --- Native Tkinter Canvas Visualizer (Replaces Matplotlib) ---
+        self.plot_canvas = tk.Canvas(
+            self.master, width=self.canvas_w, height=self.canvas_h,
+            bg="#181818", highlightthickness=1, highlightbackground="#333333",
+        )
+        self.plot_canvas.pack(fill=tk.BOTH, expand=True, padx=20, pady=6)
+        self.plot_canvas.bind("<Configure>", self._on_canvas_resize)
+
+        self.grid_line_ids = [
+            self.plot_canvas.create_line(-10, 0, -10, 1, fill="#00B4D8", dash=(2, 4), width=1.2)
+            for _ in range(self.max_grid_lines)
+        ]
+        self.peak_line_ids = [
+            self.plot_canvas.create_line(-10, 0, -10, 1, fill="#FF3B30", width=1.4)
+            for _ in range(self.max_grid_lines + 16)
+        ]
+        self.thresh_line_id = self.plot_canvas.create_line(
+            0, 0, self.canvas_w, 0, fill="#FFD60A", dash=(5, 4), width=1.1
+        )
+        self.env_line_id = self.plot_canvas.create_line(
+            0, self.canvas_h, self.canvas_w, self.canvas_h, fill="#00FF41", width=1.5
+        )
+
+        # --- Action Buttons ---
+        btn_frame = tk.Frame(self.master, bg="#1e1e1e")
+        btn_frame.pack(pady=12)
+
+        self.start_btn = tk.Button(
+            btn_frame, text="START", command=self.start_audio,
+            bg="#28a745", fg="white", width=13, font=("Arial", 10, "bold"),
+        )
+        self.start_btn.grid(row=0, column=0, padx=8)
+
+        self.relisten_btn = tk.Button(
+            btn_frame, text="RE-LISTEN (Space)", command=self.reset_listen_state,
+            bg="#ff9800", fg="white", width=17, font=("Arial", 10, "bold"),
+            state=tk.DISABLED,
+        )
+        self.relisten_btn.grid(row=0, column=1, padx=8)
+
+        self.stop_btn = tk.Button(
+            btn_frame, text="STOP", command=self.stop_audio,
+            bg="#dc3545", fg="white", width=13, font=("Arial", 10, "bold"),
+            state=tk.DISABLED,
+        )
+        self.stop_btn.grid(row=0, column=2, padx=8)
+
+    def _on_canvas_resize(self, event):
+        self.canvas_w = max(100, event.width)
+        self.canvas_h = max(80, event.height)
+        self._update_threshold_line()
+
+    def _update_threshold_line(self):
+        y_thresh = self.canvas_h * (1.0 - min(self.threshold, 0.5) / 0.5)
+        self.plot_canvas.coords(self.thresh_line_id, 0, y_thresh, self.canvas_w, y_thresh)
+
+    def _on_slider_change(self, _=None):
+        self.threshold = float(self.threshold_var.get())
+        self.roundtrip_ms = float(self.roundtrip_ms_var.get())
+        self._update_threshold_line()
+        self._save_config()
+
+    # -------------------------------------------------------------------------
+    # Metronome State Controls
+    # -------------------------------------------------------------------------
+    def apply_manual_bpm(self, _event=None):
+        if self.stream is None:
+            messagebox.showinfo("Start Audio First", "Click START before setting a manual BPM.")
+            return
+
+        val = self.manual_bpm_entry.get().strip()
+        try:
+            new_bpm = float(val)
+            if new_bpm <= 0 or new_bpm > MAX_BPM:
+                raise ValueError
+            bpm_rounded = round(new_bpm, 1)
+            self.bpmvar.set(f"{bpm_rounded:.1f} BPM")
+            rt_samples = (self.roundtrip_ms / 1000.0) * self.samplerate
+            with self.state_lock:
+                self.armed_bpm = None
+                self.predicted_beat4_sample = None
+                self.detected_peaks.clear()
+                self.active_rudiment = self.target_rudiment
+                self.metro = MetronomeState(
+                    running=True,
+                    bpm=bpm_rounded,
+                    samples_until_next_count=0.0,
+                    current_count_index=0,
+                    active_clicks=[],
+                    visual_anchor_sample=float(self.total_samples + rt_samples),
+                )
+        except ValueError:
+            messagebox.showerror("Invalid Input", f"Enter a numeric BPM between 1 and {int(MAX_BPM)}.")
+
+    def on_rudiment_change(self, _event=None):
+        with self.state_lock:
+            self.target_rudiment = self.rudiment_var.get()
+
+    def reset_listen_state(self, event=None):
+        if event is not None and event.widget == self.manual_bpm_entry:
+            return
+        if self.stream is None:
+            return
+        with self.state_lock:
+            self.metro = MetronomeState(running=False, bpm=None)
+            self.armed_bpm = None
+            self.predicted_beat4_sample = None
+            self.detected_peaks.clear()
+            self.pending_ui_bpm = None
+        self.bpmvar.set("LISTENING...")
+        self.manual_bpm_entry.delete(0, tk.END)
+        for led in self.leds:
+            led.config(fg="#444444")
+
+    # -------------------------------------------------------------------------
+    # Unified Full-Duplex Audio Callback (Zero SciPy, Zero Tkinter)
+    # -------------------------------------------------------------------------
+    def duplex_callback(self, indata, outdata, frames, _time_info, _status):
+        outdata.fill(0)
+
+        with self.state_lock:
+            is_calibrating = self.calibrating
+
+        if is_calibrating:
+            if self.cal_play_ptr < len(self.cal_play_buf):
+                n_play = min(frames, len(self.cal_play_buf) - self.cal_play_ptr)
+                outdata[:n_play, 0] = self.cal_play_buf[self.cal_play_ptr:self.cal_play_ptr + n_play]
+                self.cal_play_ptr += n_play
+
+            if self.cal_rec_ptr < len(self.cal_record_buf):
+                n_rec = min(frames, len(self.cal_record_buf) - self.cal_rec_ptr)
+                self.cal_record_buf[self.cal_rec_ptr:self.cal_rec_ptr + n_rec] = indata[:n_rec, 0]
+                self.cal_rec_ptr += n_rec
+            else:
+                with self.state_lock:
+                    self.calibrating = False
+                    self.cal_done_pending = True
+
+            self.total_samples += frames
+            return
+
+        # Fast sample-by-sample Biquad Bandpass + Envelope + Rising-Edge Detector
+        hb0, hb1, hb2, ha1, ha2 = self.hp_coeffs
+        lb0, lb1, lb2, la1, la2 = self.lp_coeffs
+        hz1, hz2 = self.hp_z1, self.hp_z2
+        lz1, lz2 = self.lp_z1, self.lp_z2
+        env_decay, env_alpha, env = self.env_decay, self.env_alpha, self.env_val
+
+        block_start = self.total_samples
+        thresh = self.threshold
+        release_thresh = thresh * 0.5
+        in_hit = self.in_hit
+        last_peak = self.last_peak_sample
+        min_dist = self.min_peak_dist
+
+        max_env = 0.0
+        peak_in_block = 0.0
+        detected_in_block = []
+
+        for idx, x in enumerate(indata[:, 0].tolist()):
+            yh = hb0 * x + hz1
+            hz1 = hb1 * x - ha1 * yh + hz2
+            hz2 = hb2 * x - ha2 * yh
+
+            yl = lb0 * yh + lz1
+            lz1 = lb1 * yh - la1 * yl + lz2
+            lz2 = lb2 * yh - la2 * yl
+
+            env = env * env_decay + env_alpha * (yl if yl >= 0.0 else -yl)
+            if env > max_env:
+                max_env = env
+
+            if not in_hit and env >= thresh:
+                abs_sample = block_start + idx
+                if (abs_sample - last_peak) >= min_dist:
+                    last_peak = abs_sample
+                    in_hit = True
+                    peak_in_block = 0.48
+                    detected_in_block.append(abs_sample)
+            elif in_hit and env < release_thresh:
+                in_hit = False
+
+        self.hp_z1, self.hp_z2 = hz1, hz2
+        self.lp_z1, self.lp_z2 = lz1, lz2
+        self.env_val = env
+        self.in_hit = in_hit
+        self.last_peak_sample = last_peak
+
+        for abs_sample in detected_in_block:
+            self._handle_count_in_peak(abs_sample, block_start)
+
+        self.total_samples += frames
+        self.vis_queue.append((max_env, peak_in_block))
+
+        # Sample-accurate polyphonic metronome synthesis
+        with self.state_lock:
+            if not self.metro.running or self.metro.bpm is None:
+                return
+
+            current_bpm = self.metro.bpm
+            current_frame = 0
+            safety = 0
+
+            while current_frame < frames and safety < 64:
+                safety += 1
+                rudiment = RUDIMENTS.get(self.active_rudiment, RUDIMENTS["don"])
+                counts_per_beat = rudiment["counts_per_beat"]
+                clicks = rudiment["clicks"]
+                total_counts = rudiment["beats"] * counts_per_beat
+                exact_interval = self.samplerate * (60.0 / current_bpm / counts_per_beat)
+
+                if self.metro.samples_until_next_count <= 0.5:
+                    if self.metro.current_count_index == 0:
+                        self.active_rudiment = self.target_rudiment
+                        rudiment = RUDIMENTS.get(self.active_rudiment, RUDIMENTS["don"])
+                        counts_per_beat = rudiment["counts_per_beat"]
+                        clicks = rudiment["clicks"]
+                        total_counts = rudiment["beats"] * counts_per_beat
+                        exact_interval = self.samplerate * (60.0 / current_bpm / counts_per_beat)
+
+                    self.metro.current_count_index %= total_counts
+
+                    if self.metro.current_count_index in clicks:
+                        is_accent = (self.metro.current_count_index == clicks[0])
+                        self.metro.active_clicks.append([0, is_accent])
+                        if len(self.metro.active_clicks) > 8:
+                            self.metro.active_clicks.pop(0)
+
+                    self.metro.current_count_index = (self.metro.current_count_index + 1) % total_counts
+                    self.metro.samples_until_next_count += exact_interval
+
+                wait_samples = max(1, int(round(self.metro.samples_until_next_count)))
+                chunk = min(frames - current_frame, wait_samples)
+
+                if self.metro.active_clicks:
+                    still_active = []
+                    for voice in self.metro.active_clicks:
+                        ptr, is_accent = voice
+                        sound = self.accent_sound if is_accent else self.click_sound
+                        rem = len(sound) - ptr
+                        if rem > 0:
+                            n_mix = min(chunk, rem)
+                            outdata[current_frame:current_frame + n_mix, 0] += sound[ptr:ptr + n_mix]
+                            voice[0] = ptr + n_mix
+                            if voice[0] < len(sound):
+                                still_active.append(voice)
+                    self.metro.active_clicks = still_active
+
+                self.metro.samples_until_next_count -= chunk
+                current_frame += chunk
+
+        np.clip(outdata, -1.0, 1.0, out=outdata)
+
+    def _handle_count_in_peak(self, abs_sample, block_start):
+        with self.state_lock:
+            if self.metro.bpm is not None:
+                return
+
+            if self.detected_peaks and (abs_sample - self.detected_peaks[-1]) > SILENCE_RESET_SEC * self.samplerate:
+                self.detected_peaks.clear()
+                self.armed_bpm = None
+                self.predicted_beat4_sample = None
+
+            self.detected_peaks.append(abs_sample)
+
+            if self.armed_bpm is not None and self.predicted_beat4_sample is not None:
+                expected_interval = self.samplerate * (60.0 / self.armed_bpm)
+                phase_error = abs_sample - self.predicted_beat4_sample
+
+                if abs(phase_error) <= 0.20 * expected_interval and len(self.detected_peaks) >= 4:
+                    t0, t1, t2, t3 = list(self.detected_peaks)[-4:]
+
+                    # 4-point OLS linear regression for tempo & stabilized Beat 4 phase
+                    refined_interval = 0.3 * (t3 - t0) + 0.1 * (t2 - t1)
+                    t4_anchor = 0.25 * (t0 + t1 + t2 + t3) + 1.5 * refined_interval
+
+                    final_bpm = round(60.0 * self.samplerate / refined_interval, 1)
+
+                    if MIN_BPM <= final_bpm <= MAX_BPM:
+                        beat_interval = self.samplerate * (60.0 / final_bpm)
+                        rt_samples = (self.roundtrip_ms / 1000.0) * self.samplerate
+
+                        elapsed_since_4th = (block_start - t4_anchor) + rt_samples
+                        beats_ahead = max(1, int(math.ceil(elapsed_since_4th / beat_interval)))
+                        delay_samples = max(0.0, (beats_ahead * beat_interval) - elapsed_since_4th)
+
+                        self.active_rudiment = self.target_rudiment
+                        rudiment = RUDIMENTS.get(self.active_rudiment, RUDIMENTS["don"])
+                        cpb = rudiment["counts_per_beat"]
+                        total_counts = rudiment["beats"] * cpb
+                        start_count_idx = ((beats_ahead - 1) * cpb) % total_counts
+
+                        self.metro = MetronomeState(
+                            running=True,
+                            bpm=final_bpm,
+                            samples_until_next_count=float(delay_samples),
+                            current_count_index=start_count_idx,
+                            active_clicks=[],
+                            visual_anchor_sample=float(t4_anchor),
+                        )
+                        self.armed_bpm = None
+                        self.predicted_beat4_sample = None
+                        self.pending_ui_bpm = final_bpm
+                        return
+
+                self.armed_bpm = None
+                self.predicted_beat4_sample = None
+
+            if len(self.detected_peaks) >= 3:
+                t0, t1, t2 = list(self.detected_peaks)[-3:]
+                int0 = t1 - t0
+                int1 = t2 - t1
+                mean_int = 0.5 * (int0 + int1)
+
+                if mean_int > 0 and abs(int1 - int0) <= 0.15 * mean_int:
+                    candidate_bpm = 60.0 * self.samplerate / mean_int
+                    if MIN_BPM <= candidate_bpm <= MAX_BPM:
+                        self.armed_bpm = candidate_bpm
+                        self.predicted_beat4_sample = t2 + mean_int
+
+    # -------------------------------------------------------------------------
+    # Native Canvas Animation Loop (~33 FPS)
+    # -------------------------------------------------------------------------
+    def _schedule_plot_update(self):
+        if self.stream is None:
+            return
+        self.update_plot()
+        self.plot_after_id = self.master.after(30, self._schedule_plot_update)
+
+    def update_plot(self):
+        with self.state_lock:
+            cal_done = self.cal_done_pending
+            self.cal_done_pending = False
+
+            bpm_update = self.pending_ui_bpm
+            self.pending_ui_bpm = None
+
+            if (
+                self.metro.bpm is None
+                and self.detected_peaks
+                and (self.total_samples - self.detected_peaks[-1]) > SILENCE_RESET_SEC * self.samplerate
+            ):
+                self.detected_peaks.clear()
+                self.armed_bpm = None
+                self.predicted_beat4_sample = None
+
+            locked = self.metro.bpm is not None
+            active_bpm = self.metro.bpm
+            vis_anchor = self.metro.visual_anchor_sample
+            is_armed = self.armed_bpm is not None
+            peak_count = len(self.detected_peaks)
+
+        if cal_done:
+            self._finish_calibration()
+
+        if bpm_update is not None:
+            self.bpmvar.set(f"{bpm_update:.1f} BPM")
+            self.manual_bpm_entry.delete(0, tk.END)
+            self.manual_bpm_entry.insert(0, f"{bpm_update:.1f}")
+
+        if locked:
+            for led in self.leds:
+                led.config(fg="#00FF41")
+        elif is_armed:
+            for i, led in enumerate(self.leds):
+                led.config(fg="#FF9F0A" if i < 3 else "#444444")
+        else:
+            count = min(3, peak_count)
+            for i, led in enumerate(self.leds):
+                led.config(fg="#FFD60A" if i < count else "#444444")
+
+        drained = []
+        while self.vis_queue:
+            try:
+                drained.append(self.vis_queue.popleft())
+            except IndexError:
+                break
+
+        if drained:
+            envs = np.array([d[0] for d in drained], dtype=np.float32)
+            pks = np.array([d[1] for d in drained], dtype=np.float32)
+            shift = len(envs)
+            if shift >= self.blocks_in_window:
+                self.plot_env[:] = envs[-self.blocks_in_window:]
+                self.plot_peaks[:] = pks[-self.blocks_in_window:]
+            else:
+                self.plot_env = np.roll(self.plot_env, -shift)
+                self.plot_env[-shift:] = envs
+                self.plot_peaks = np.roll(self.plot_peaks, -shift)
+                self.plot_peaks[-shift:] = pks
+
+        self._redraw_canvas(locked, active_bpm, vis_anchor)
+
+    def _redraw_canvas(self, locked: bool, active_bpm: float | None, vis_anchor: float):
+        w = self.canvas_w
+        h = self.canvas_h
+        n = self.blocks_in_window
+        if n < 2:
+            return
+
+        x_scale = w / (n - 1)
+        y_scale = (h - 4.0) / 0.5
+
+        # Green envelope polyline
+        coords = []
+        for i, val in enumerate(self.plot_env.tolist()):
+            v = 0.5 if val > 0.5 else (0.0 if val < 0.0 else val)
+            coords.append(i * x_scale)
+            coords.append((h - 2.0) - v * y_scale)
+        self.plot_canvas.coords(self.env_line_id, *coords)
+
+        # Red onset spikes
+        peak_indices = np.flatnonzero(self.plot_peaks > 0.0).tolist()
+        top_y = (h - 2.0) - 0.48 * y_scale
+        for idx, line_id in enumerate(self.peak_line_ids):
+            if idx < len(peak_indices):
+                px = peak_indices[idx] * x_scale
+                self.plot_canvas.coords(line_id, px, h - 2.0, px, top_y)
+            else:
+                self.plot_canvas.coords(line_id, -10, 0, -10, 1)
+
+        # Blue beat grid lines
+        for line_id in self.grid_line_ids:
+            self.plot_canvas.coords(line_id, -10, 0, -10, 1)
+
+        if locked and active_bpm:
+            beat_samples = self.samplerate * (60.0 / active_bpm)
+            window_samples = n * self.blocksize
+            window_start = self.total_samples - window_samples
+            n_start = int(math.ceil((window_start - vis_anchor) / beat_samples))
+
+            for idx, line_id in enumerate(self.grid_line_ids):
+                beat_pos = vis_anchor + (n_start + idx) * beat_samples
+                block_x = (beat_pos - window_start) / self.blocksize
+                if 0.0 <= block_x < n:
+                    gx = block_x * x_scale
+                    self.plot_canvas.coords(line_id, gx, 0, gx, h)
+                elif block_x >= n:
+                    break
+
+        self._update_threshold_line()
+
+    # -------------------------------------------------------------------------
+    # Stream Lifecycle
+    # -------------------------------------------------------------------------
+    def _set_device_controls_state(self, enabled: bool):
+        combo_state = "readonly" if enabled else "disabled"
+        btn_state = tk.NORMAL if enabled else tk.DISABLED
+        self.hostapi_combo.config(state=combo_state)
+        self.input_dev_combo.config(state=combo_state)
+        self.output_dev_combo.config(state=combo_state)
+        self.refresh_dev_btn.config(state=btn_state)
+
+    def start_audio(self):
+        try:
+            stream_kwargs = self._get_stream_kwargs()
+            self._recompute_dsp_filters()
+
+            with self.state_lock:
+                self.total_samples = 0
+                self.last_peak_sample = -self.min_peak_dist
+                self.in_hit = False
+                self.armed_bpm = None
+                self.predicted_beat4_sample = None
+                self.pending_ui_bpm = None
+                self.calibrating = False
+                self.cal_done_pending = False
+                self.detected_peaks.clear()
+                self.metro = MetronomeState(running=False, bpm=None)
+
+            self.vis_queue.clear()
+            self.stream = sd.Stream(**stream_kwargs)
+            self.stream.start()
+
+            in_lat, out_lat = self.stream.latency
+            buf_ms = (in_lat + out_lat) * 1000.0
+            self.driver_info_var.set(
+                f"Driver: {self.hostapi_var.get()} | {self.samplerate} Hz | Buffer: {buf_ms:.1f} ms"
+            )
+
+            self._save_config()
+            self.bpmvar.set("LISTENING...")
+            self._set_device_controls_state(False)
+            self.start_btn.config(state=tk.DISABLED)
+            self.cal_btn.config(state=tk.NORMAL)
+            self.relisten_btn.config(state=tk.NORMAL)
+            self.stop_btn.config(state=tk.NORMAL)
+            self._schedule_plot_update()
+        except Exception as e:
+            self.stream = None
+            messagebox.showerror(
+                "Audio Error",
+                f"Could not start audio stream:\n{e}\n\n"
+                "Tip: Try matching Input and Output sample rates in OS sound settings, "
+                "or select a different Audio API.",
+            )
+
+    def stop_audio(self):
+        if self.plot_after_id is not None:
+            try:
+                self.master.after_cancel(self.plot_after_id)
+            except Exception:
+                pass
+            self.plot_after_id = None
+
+        with self.state_lock:
+            self.metro = MetronomeState(running=False, bpm=None)
+            self.calibrating = False
+            self.cal_done_pending = False
+            self.armed_bpm = None
+            self.predicted_beat4_sample = None
+            self.pending_ui_bpm = None
+            self.detected_peaks.clear()
+
+        self.bpmvar.set("--- BPM")
+        self.manual_bpm_entry.delete(0, tk.END)
+        self.plot_env.fill(0)
+        self.plot_peaks.fill(0)
+        self.vis_queue.clear()
+        self._redraw_canvas(locked=False, active_bpm=None, vis_anchor=0.0)
+
+        for led in self.leds:
+            led.config(fg="#444444")
+
+        if self.stream:
+            try:
+                self.stream.stop()
+                self.stream.close()
+            except Exception:
+                pass
+            self.stream = None
+
+        self._update_driver_status_preview()
+        self._set_device_controls_state(True)
+        self.start_btn.config(state=tk.NORMAL)
+        self.cal_btn.config(state=tk.DISABLED)
+        self.relisten_btn.config(state=tk.DISABLED)
+        self.stop_btn.config(state=tk.DISABLED)
+
+    def on_close(self):
+        self.stop_audio()
+        self.master.destroy()
+
+
+def main():
+    root = tk.Tk()
+    app = AudioVisualizerGUI(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
