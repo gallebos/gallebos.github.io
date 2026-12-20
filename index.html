@@ -1,1241 +1,1306 @@
-import json
-import math
-import os
-import threading
-from collections import deque
-from dataclasses import dataclass, field
-import tkinter as tk
-from tkinter import messagebox, ttk
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#1e1e1e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Taiko Trainer Pro</title>
+  <link rel="manifest" href="manifest.json" />
+  <style>
+    :root {
+      --bg: #1e1e1e;
+      --panel: #252525;
+      --border: #3a3a3a;
+      --text: #e8e8e8;
+      --muted: #999999;
+      --green: #00FF41;
+      --red: #FF3B30;
+      --yellow: #FFD60A;
+      --orange: #FF9F0A;
+      --blue: #00B4D8;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 12px 14px 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      display: flex;
+      justify-content: center;
+      touch-action: manipulation;
+    }
+    .app {
+      width: 100%;
+      max-width: 860px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    header { text-align: center; }
+    h1 {
+      margin: 0;
+      font-size: 1.55rem;
+      letter-spacing: 1px;
+      color: var(--green);
+    }
+    .bpm-display {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin: 2px 0;
+      color: #fff;
+    }
+    .driver-info {
+      font-size: 0.78rem;
+      color: var(--muted);
+      min-height: 1.1em;
+    }
+    .leds {
+      display: flex;
+      justify-content: center;
+      gap: 14px;
+      margin-top: 6px;
+    }
+    .led {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #444;
+      transition: background 0.08s;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+    .field label {
+      font-size: 0.85rem;
+      color: #ccc;
+      white-space: nowrap;
+    }
+    select, input[type="number"] {
+      background: #181818;
+      color: #fff;
+      border: 1px solid #484848;
+      border-radius: 6px;
+      padding: 7px 8px;
+      font-size: 0.92rem;
+      width: 100%;
+      min-width: 0;
+    }
+    input[type="number"] { max-width: 90px; text-align: center; }
+    .slider-group {
+      flex: 1 1 220px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .slider-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.84rem;
+      color: #ccc;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--green);
+      height: 26px;
+      margin: 0;
+    }
+    canvas {
+      width: 100%;
+      height: 210px;
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: block;
+    }
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 0.92rem;
+      font-weight: 700;
+      color: #fff;
+      cursor: pointer;
+      user-select: none;
+    }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    .btn-blue { background: #007bff; padding: 8px 12px; }
+    .btn-gray { background: #4a4a4a; padding: 8px 12px; }
+    .btn-purple { background: #6f42c1; white-space: nowrap; }
+    .btn-green { background: #28a745; }
+    .btn-orange { background: #ff9800; }
+    .btn-red { background: #dc3545; }
+    .actions {
+      display: grid;
+      grid-template-columns: 1fr 1.3fr 1fr;
+      gap: 10px;
+    }
+    .actions button { padding: 13px 8px; font-size: 0.98rem; }
+    .toast {
+      font-size: 0.82rem;
+      color: var(--yellow);
+      text-align: center;
+      min-height: 1.2em;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>TAIKO TRAINER</h1>
+      <div id="bpmDisplay" class="bpm-display">--- BPM</div>
+      <div id="driverInfo" class="driver-info">Audio: Stopped</div>
+      <div class="leds">
+        <div class="led" id="led0"></div>
+        <div class="led" id="led1"></div>
+        <div class="led" id="led2"></div>
+        <div class="led" id="led3"></div>
+      </div>
+    </header>
 
-import numpy as np
-import sounddevice as sd
+    <div class="card">
+      <div class="row">
+        <div class="field">
+          <label for="inputSelect">Mic:</label>
+          <select id="inputSelect"></select>
+        </div>
+        <div class="field" id="outputField">
+          <label for="outputSelect">Out:</label>
+          <select id="outputSelect"></select>
+        </div>
+        <button id="refreshBtn" class="btn-gray" type="button">Refresh</button>
+      </div>
 
-MIN_BPM = 35.0
-MAX_BPM = 440.0
-SILENCE_RESET_SEC = 2.5
-CONFIG_FILE = "taiko_config.json"
+      <div class="row">
+        <div class="field" style="flex: 0 1 auto;">
+          <label for="manualBpm">Manual BPM:</label>
+          <input id="manualBpm" type="number" min="1" max="440" step="0.5" placeholder="120" />
+          <button id="applyBpmBtn" class="btn-blue" type="button">Apply</button>
+        </div>
+        <div class="field">
+          <label for="rudimentSelect">Rudiment:</label>
+          <select id="rudimentSelect"></select>
+        </div>
+      </div>
 
-RUDIMENTS = {
-    "don": {"beats": 1, "counts_per_beat": 4, "clicks": [0]},
-    "doko": {"beats": 1, "counts_per_beat": 4, "clicks": [0, 2]},
-    "hayashi": {"beats": 1, "counts_per_beat": 3, "clicks": [0, 2]},
-    "don-doko": {"beats": 2, "counts_per_beat": 4, "clicks": [0, 4, 6]},
-    "don-doko-don-don": {"beats": 4, "counts_per_beat": 4, "clicks": [0, 4, 6, 8, 12]},
-    "yokaate": {"beats": 2, "counts_per_beat": 4, "clicks": [0, 2, 6]},
-    "yokaataate": {"beats": 3, "counts_per_beat": 4, "clicks": [0, 2, 6, 10]},
-}
+      <div class="row">
+        <div class="slider-group">
+          <div class="slider-label">
+            <span>Mic Threshold</span>
+            <strong id="threshVal">0.070</strong>
+          </div>
+          <input id="threshSlider" type="range" min="0.01" max="0.45" step="0.005" value="0.07" />
+        </div>
 
+        <div class="slider-group">
+          <div class="slider-label">
+            <span>Round-Trip Latency (ms)</span>
+            <strong id="rtVal">40.0 ms</strong>
+          </div>
+          <input id="rtSlider" type="range" min="0" max="550" step="1" value="40" />
+        </div>
 
-def design_biquad_butterworth(fc: float, fs: float, btype: str):
-    """Returns (b0, b1, b2, a1, a2) for a 2nd-order Butterworth LPF or HPF."""
-    w0 = 2.0 * math.pi * fc / fs
-    cos_w0 = math.cos(w0)
-    alpha = math.sin(w0) / math.sqrt(2.0)
-    a0 = 1.0 + alpha
-    if btype == "low":
-        b0 = (1.0 - cos_w0) * 0.5 / a0
-        b1 = (1.0 - cos_w0) / a0
-        b2 = b0
-    else:  # "high"
-        b0 = (1.0 + cos_w0) * 0.5 / a0
-        b1 = -(1.0 + cos_w0) / a0
-        b2 = b0
-    a1 = (-2.0 * cos_w0) / a0
-    a2 = (1.0 - alpha) / a0
-    return (b0, b1, b2, a1, a2)
+        <button id="calBtn" class="btn-purple" type="button" disabled>Auto-Calibrate</button>
+      </div>
+    </div>
 
+    <canvas id="scopeCanvas"></canvas>
 
-def apply_biquad_cascade_array(arr: np.ndarray, hp_coeffs, lp_coeffs) -> np.ndarray:
-    """Offline bandpass filter (HPF -> LPF) for calibration without SciPy."""
-    hb0, hb1, hb2, ha1, ha2 = hp_coeffs
-    lb0, lb1, lb2, la1, la2 = lp_coeffs
-    hz1 = hz2 = lz1 = lz2 = 0.0
-    out = [0.0] * len(arr)
-    for i, x in enumerate(arr.tolist()):
-        yh = hb0 * x + hz1
-        hz1 = hb1 * x - ha1 * yh + hz2
-        hz2 = hb2 * x - ha2 * yh
-        yl = lb0 * yh + lz1
-        lz1 = lb1 * yh - la1 * yl + lz2
-        lz2 = lb2 * yh - la2 * yl
-        out[i] = yl
-    return np.array(out, dtype=np.float64)
+    <div class="actions">
+      <button id="startBtn" class="btn-green" type="button">START</button>
+      <button id="relistenBtn" class="btn-orange" type="button" disabled>RE-LISTEN</button>
+      <button id="stopBtn" class="btn-red" type="button" disabled>STOP</button>
+    </div>
 
+    <div id="toast" class="toast"></div>
+  </div>
 
-@dataclass
-class MetronomeState:
-    running: bool = False
-    bpm: float | None = None
-    samples_until_next_count: float = 0.0
-    current_count_index: int = 0
-    active_clicks: list = field(default_factory=list)  # [sample_ptr, is_accent]
-    visual_anchor_sample: float = 0.0
+<script>
+(() => {
+  const MIN_BPM = 35.0;
+  const MAX_BPM = 440.0;
+  const WINDOW_SEC = 5.0;
+  const BLOCK_SIZE = 256;
+  const CONFIG_KEY = "taiko_trainer_config_v1";
 
+  const RUDIMENTS = {
+    "don": { beats: 1, counts_per_beat: 4, clicks: [0] },
+    "doko": { beats: 1, counts_per_beat: 4, clicks: [0, 2] },
+    "hayashi": { beats: 1, counts_per_beat: 3, clicks: [0, 2] },
+    "don-doko": { beats: 2, counts_per_beat: 4, clicks: [0, 4, 6] },
+    "don-doko-don-don": { beats: 4, counts_per_beat: 4, clicks: [0, 4, 6, 8, 12] },
+    "yokaate": { beats: 2, counts_per_beat: 4, clicks: [0, 2, 6] },
+    "yokaataate": { beats: 3, counts_per_beat: 4, clicks: [0, 2, 6, 10] },
+  };
 
-class AudioVisualizerGUI:
-    def __init__(self, master):
-        self.master = master
-        self.master.title("Taiko Trainer Pro")
-        self.master.configure(bg="#1e1e1e")
-        self.master.protocol("WM_DELETE_WINDOW", self.on_close)
+  // --- Shared Pure-Math DSP Helpers (Identical to Python main2.py) ---
+  function designBiquadButterworth(fc, fs, btype) {
+    const w0 = (2.0 * Math.PI * fc) / fs;
+    const cosW0 = Math.cos(w0);
+    const alpha = Math.sin(w0) / Math.SQRT2;
+    const a0 = 1.0 + alpha;
+    let b0, b1, b2;
+    if (btype === "low") {
+      b0 = ((1.0 - cosW0) * 0.5) / a0;
+      b1 = (1.0 - cosW0) / a0;
+      b2 = b0;
+    } else {
+      b0 = ((1.0 + cosW0) * 0.5) / a0;
+      b1 = -(1.0 + cosW0) / a0;
+      b2 = b0;
+    }
+    return [b0, b1, b2, (-2.0 * cosW0) / a0, (1.0 - alpha) / a0];
+  }
 
-        # --- Audio & Buffer Settings ---
-        self.samplerate = 44100
-        self.blocksize = 256
-        self.window_sec = 5.0
-        self.blocks_in_window = int((self.window_sec * self.samplerate) / self.blocksize)
-        self.max_grid_lines = int(math.ceil((MAX_BPM / 60.0) * self.window_sec)) + 4
+  function applyBiquadCascade(arr, hp, lp) {
+    const [hb0, hb1, hb2, ha1, ha2] = hp;
+    const [lb0, lb1, lb2, la1, la2] = lp;
+    let hz1 = 0, hz2 = 0, lz1 = 0, lz2 = 0;
+    const out = new Float64Array(arr.length);
+    for (let i = 0; i < arr.length; i++) {
+      const x = arr[i];
+      const yh = hb0 * x + hz1;
+      hz1 = hb1 * x - ha1 * yh + hz2;
+      hz2 = hb2 * x - ha2 * yh;
+      const yl = lb0 * yh + lz1;
+      lz1 = lb1 * yh - la1 * yl + lz2;
+      lz2 = lb2 * yh - la2 * yl;
+      out[i] = yl;
+    }
+    return out;
+  }
 
-        self.vis_queue = deque(maxlen=128)
-        self.stream = None
-        self.plot_after_id = None
-
-        self.state_lock = threading.Lock()
-        self.metro = MetronomeState()
-        self.pending_ui_bpm: float | None = None
-
-        # --- 3-Beat Pre-Calculation State (guarded by state_lock) ---
-        self.armed_bpm: float | None = None
-        self.predicted_beat4_sample: float | None = None
-
-        # --- Persistent Settings ---
-        self.config = self._load_config()
-        self.threshold_var = tk.DoubleVar(value=self.config.get("threshold", 0.07))
-        self.roundtrip_ms_var = tk.DoubleVar(value=self.config.get("roundtrip_ms", 40.0))
-
-        # Plain-float mirrors read safely inside duplex_callback
-        self.threshold = float(self.threshold_var.get())
-        self.roundtrip_ms = float(self.roundtrip_ms_var.get())
-
-        # --- Audio Device Selection State ---
-        self.hostapi_var = tk.StringVar()
-        self.input_dev_var = tk.StringVar()
-        self.output_dev_var = tk.StringVar()
-        self.hostapi_map: dict[str, int] = {}
-        self.input_dev_map: dict[str, int] = {}
-        self.output_dev_map: dict[str, int] = {}
-
-        # --- 3-Chirp Calibration State ---
-        self.calibrating = False
-        self.cal_done_pending = False
-        self.cal_play_ptr = 0
-        self.cal_rec_ptr = 0
-        self.cal_preroll_samples = int(self.samplerate * 0.40)
-        self.cal_spacing_samples = int(self.samplerate * 0.65)
-        self.cal_num_chirps = 3
-        self.cal_probe = np.array([], dtype=np.float32)
-        self.cal_play_buf = np.array([], dtype=np.float32)
-        self.cal_record_buf = np.array([], dtype=np.float32)
-        self.cal_hp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
-        self.cal_lp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
-
-        # --- Rudiment Selection ---
-        self.rudiment_var = tk.StringVar(value="don")
-        self.target_rudiment = "don"
-        self.active_rudiment = "don"
-
-        # --- Real-Time Biquad Bandpass & Envelope Follower State ---
-        self.hp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
-        self.lp_coeffs = (1.0, 0.0, 0.0, 0.0, 0.0)
-        self.hp_z1 = self.hp_z2 = 0.0
-        self.lp_z1 = self.lp_z2 = 0.0
-        self.env_decay = 0.996
-        self.env_alpha = 0.004
-        self.env_val = 0.0
-        self.click_sound = np.array([], dtype=np.float32)
-        self.accent_sound = np.array([], dtype=np.float32)
-
-        # --- Onset Detection State ---
-        self.total_samples = 0
-        self.min_peak_dist = int(self.samplerate * 60.0 / (MAX_BPM * 1.25))
-        self.last_peak_sample = -self.min_peak_dist
-        self.in_hit = False
-        self.detected_peaks = deque(maxlen=64)
-        self.bpmvar = tk.StringVar(value="--- BPM")
-        self.driver_info_var = tk.StringVar(value="")
-
-        # --- Native Canvas Plot Buffers ---
-        self.plot_env = np.zeros(self.blocks_in_window, dtype=np.float32)
-        self.plot_peaks = np.zeros(self.blocks_in_window, dtype=np.float32)
-        self.canvas_w = 840
-        self.canvas_h = 260
-
-        self.create_widgets()
-        self._recompute_dsp_filters()
-        self._populate_audio_devices(use_saved=True)
-        self.master.bind("<space>", self.reset_listen_state)
-
-    # -------------------------------------------------------------------------
-    # Audio Device Discovery & Selection
-    # -------------------------------------------------------------------------
-    def _populate_audio_devices(self, use_saved=False):
-        try:
-            hostapis = sd.query_hostapis()
-            devices = sd.query_devices()
-        except Exception as e:
-            self.driver_info_var.set(f"Audio query error: {e}")
-            return
-
-        valid_apis: list[tuple[str, int]] = []
-        for api_idx, api in enumerate(hostapis):
-            has_in = any(d["hostapi"] == api_idx and d["max_input_channels"] > 0 for d in devices)
-            has_out = any(d["hostapi"] == api_idx and d["max_output_channels"] > 0 for d in devices)
-            if has_in and has_out:
-                valid_apis.append((api["name"], api_idx))
-
-        if not valid_apis:
-            valid_apis = [(api["name"], i) for i, api in enumerate(hostapis)]
-
-        self.hostapi_map = {name: idx for name, idx in valid_apis}
-        api_names = [name for name, _ in valid_apis]
-        self.hostapi_combo["values"] = api_names
-
-        if not api_names:
-            self.hostapi_var.set("")
-            self.input_dev_combo["values"] = []
-            self.output_dev_combo["values"] = []
-            return
-
-        chosen_api = None
-        if use_saved:
-            saved_api = self.config.get("hostapi_name")
-            if saved_api in self.hostapi_map:
-                chosen_api = saved_api
-        elif self.hostapi_var.get() in self.hostapi_map:
-            chosen_api = self.hostapi_var.get()
-
-        if chosen_api is None:
-            for preferred in ("WASAPI", "Core Audio", "ASIO", "ALSA"):
-                match = next((n for n in api_names if preferred.lower() in n.lower()), None)
-                if match:
-                    chosen_api = match
-                    break
-
-        if chosen_api is None:
-            default_api_name = hostapis[sd.default.hostapi]["name"]
-            chosen_api = default_api_name if default_api_name in self.hostapi_map else api_names[0]
-
-        self.hostapi_var.set(chosen_api)
-        self._populate_devices_for_api(use_saved=use_saved)
-
-    def _populate_devices_for_api(self, use_saved=False):
-        api_name = self.hostapi_var.get()
-        if api_name not in self.hostapi_map:
-            return
-
-        api_idx = self.hostapi_map[api_name]
-        api_info = sd.query_hostapis(api_idx)
-        devices = sd.query_devices()
-
-        self.input_dev_map.clear()
-        self.output_dev_map.clear()
-        in_labels = []
-        out_labels = []
-
-        for dev_idx, dev in enumerate(devices):
-            if dev["hostapi"] != api_idx:
-                continue
-            sr = int(dev["default_samplerate"])
-            label = f"{dev_idx}: {dev['name']} ({sr} Hz)"
-            if dev["max_input_channels"] > 0:
-                self.input_dev_map[label] = dev_idx
-                in_labels.append(label)
-            if dev["max_output_channels"] > 0:
-                self.output_dev_map[label] = dev_idx
-                out_labels.append(label)
-
-        self.input_dev_combo["values"] = in_labels
-        self.output_dev_combo["values"] = out_labels
-
-        self.input_dev_var.set(
-            self._match_device_label(
-                in_labels, self.input_dev_map,
-                self.config.get("input_device_name") if use_saved else None,
-                api_info.get("default_input_device", -1), devices,
-            )
-        )
-        self.output_dev_var.set(
-            self._match_device_label(
-                out_labels, self.output_dev_map,
-                self.config.get("output_device_name") if use_saved else None,
-                api_info.get("default_output_device", -1), devices,
-            )
-        )
-        self._update_driver_status_preview()
-
-    @staticmethod
-    def _match_device_label(labels, dev_map, saved_name, default_idx, devices):
-        if not labels:
-            return ""
-        if saved_name:
-            for lbl in labels:
-                if devices[dev_map[lbl]]["name"] == saved_name:
-                    return lbl
-        if default_idx >= 0:
-            for lbl in labels:
-                if dev_map[lbl] == default_idx:
-                    return lbl
-        return labels[0]
-
-    def on_hostapi_change(self, _event=None):
-        self._populate_devices_for_api(use_saved=False)
-        self._save_config()
-
-    def on_device_change(self, _event=None):
-        self._update_driver_status_preview()
-        self._save_config()
-
-    def refresh_audio_devices(self):
-        if self.stream is not None:
-            messagebox.showinfo("Stop Audio First", "Click STOP before refreshing audio devices.")
-            return
-        try:
-            sd._terminate()
-            sd._initialize()
-        except Exception:
-            pass
-        self._populate_audio_devices(use_saved=True)
-
-    def _update_driver_status_preview(self):
-        api_name = self.hostapi_var.get() or "Default"
-        self.driver_info_var.set(f"Driver: {api_name} (stopped)")
-
-    def _get_stream_kwargs(self):
-        api_name = self.hostapi_var.get()
-        in_label = self.input_dev_var.get()
-        out_label = self.output_dev_var.get()
-
-        if in_label not in self.input_dev_map or out_label not in self.output_dev_map:
-            raise RuntimeError("Please select both a valid Input and Output audio device.")
-
-        in_dev = self.input_dev_map[in_label]
-        out_dev = self.output_dev_map[out_label]
-        in_sr = int(sd.query_devices(in_dev)["default_samplerate"])
-        out_sr = int(sd.query_devices(out_dev)["default_samplerate"])
-
-        extra_settings = None
-        if "WASAPI" in api_name:
-            try:
-                extra_settings = sd.WasapiSettings(exclusive=False, auto_convert=True)
-            except TypeError:
-                extra_settings = sd.WasapiSettings(exclusive=False)
-
-        candidate_rates = []
-        for sr in (out_sr, in_sr, 48000, 44100):
-            if sr > 0 and sr not in candidate_rates:
-                candidate_rates.append(sr)
-
-        chosen_sr = out_sr if out_sr > 0 else 44100
-        for sr in candidate_rates:
-            try:
-                sd.check_input_settings(
-                    device=in_dev, samplerate=sr, channels=1, dtype="float32",
-                    extra_settings=extra_settings,
-                )
-                sd.check_output_settings(
-                    device=out_dev, samplerate=sr, channels=1, dtype="float32",
-                    extra_settings=extra_settings,
-                )
-                chosen_sr = sr
-                break
-            except Exception:
-                continue
-
-        self.samplerate = chosen_sr
-        kwargs = {
-            "device": (in_dev, out_dev),
-            "samplerate": chosen_sr,
-            "blocksize": self.blocksize,
-            "channels": 1,
-            "dtype": "float32",
-            "latency": "low",
-            "callback": self.duplex_callback,
+  function fftInPlace(re, im, inverse) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) {
+        let t = re[i]; re[i] = re[j]; re[j] = t;
+        t = im[i]; im[i] = im[j]; im[j] = t;
+      }
+    }
+    const sign = inverse ? 1 : -1;
+    for (let len = 2; len <= n; len <<= 1) {
+      const half = len >> 1;
+      const ang = (sign * 2.0 * Math.PI) / len;
+      const wLenRe = Math.cos(ang);
+      const wLenIm = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let wRe = 1.0, wIm = 0.0;
+        for (let j = 0; j < half; j++) {
+          const idx1 = i + j, idx2 = idx1 + half;
+          const uRe = re[idx1], uIm = im[idx1];
+          const vRe = re[idx2] * wRe - im[idx2] * wIm;
+          const vIm = re[idx2] * wIm + im[idx2] * wRe;
+          re[idx1] = uRe + vRe; im[idx1] = uIm + vIm;
+          re[idx2] = uRe - vRe; im[idx2] = uIm - vIm;
+          const nextWRe = wRe * wLenRe - wIm * wLenIm;
+          wIm = wRe * wLenIm + wIm * wLenRe;
+          wRe = nextWRe;
         }
-        if extra_settings is not None:
-            kwargs["extra_settings"] = extra_settings
+      }
+    }
+    if (inverse) {
+      for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+    }
+  }
 
-        self.driver_info_var.set(f"Driver: {api_name} | {chosen_sr} Hz")
-        return kwargs
+  function medianOfArray(arr) {
+    const copy = Float64Array.from(arr);
+    copy.sort();
+    const m = copy.length >> 1;
+    return copy.length % 2 ? copy[m] : 0.5 * (copy[m - 1] + copy[m]);
+  }
 
-    # -------------------------------------------------------------------------
-    # DSP Filter, Click Sound & Calibration Builders (Zero SciPy)
-    # -------------------------------------------------------------------------
-    def _recompute_dsp_filters(self):
-        self.blocks_in_window = int((self.window_sec * self.samplerate) / self.blocksize)
-        self.min_peak_dist = int(self.samplerate * 60.0 / (MAX_BPM * 1.25))
+  // --- Inline AudioWorkletProcessor Source (Real-Time Audio Thread) ---
+  const WORKLET_CODE = `
+    const MIN_BPM = ${MIN_BPM};
+    const MAX_BPM = ${MAX_BPM};
+    const SILENCE_RESET_SEC = 2.5;
+    const VIS_BLOCK = ${BLOCK_SIZE};
+    const RUDIMENTS = ${JSON.stringify(RUDIMENTS)};
 
-        # Taiko bachi attack transient band (800–6000 Hz), safely clamped below Nyquist
-        lowcut = min(800.0, 0.15 * self.samplerate)
-        highcut = min(6000.0, 0.45 * self.samplerate)
-        self.hp_coeffs = design_biquad_butterworth(lowcut, self.samplerate, "high")
-        self.lp_coeffs = design_biquad_butterworth(highcut, self.samplerate, "low")
-        self.hp_z1 = self.hp_z2 = 0.0
-        self.lp_z1 = self.lp_z2 = 0.0
+    function designBiquad(fc, fs, btype) {
+      const w0 = (2.0 * Math.PI * fc) / fs;
+      const cosW0 = Math.cos(w0);
+      const alpha = Math.sin(w0) / Math.SQRT2;
+      const a0 = 1.0 + alpha;
+      let b0, b1, b2;
+      if (btype === "low") {
+        b0 = ((1.0 - cosW0) * 0.5) / a0;
+        b1 = (1.0 - cosW0) / a0;
+        b2 = b0;
+      } else {
+        b0 = ((1.0 + cosW0) * 0.5) / a0;
+        b1 = -(1.0 + cosW0) / a0;
+        b2 = b0;
+      }
+      return [b0, b1, b2, (-2.0 * cosW0) / a0, (1.0 - alpha) / a0];
+    }
 
-        # 6 ms 1-pole envelope follower
-        self.env_decay = math.exp(-1.0 / (0.006 * self.samplerate))
-        self.env_alpha = 1.0 - self.env_decay
-        self.env_val = 0.0
+    class TaikoProcessor extends AudioWorkletProcessor {
+      constructor(options) {
+        super();
+        const opts = (options && options.processorOptions) || {};
+        this.fs = sampleRate;
+        this.threshold = opts.threshold ?? 0.07;
+        this.roundtripMs = opts.roundtripMs ?? 40.0;
+        this.targetRudiment = opts.rudiment ?? "don";
+        this.activeRudiment = this.targetRudiment;
 
-        # Dedicated filter for 800–4500 Hz calibration chirp cross-correlation
-        cal_low = min(600.0, 0.12 * self.samplerate)
-        cal_high = min(5000.0, 0.45 * self.samplerate)
-        self.cal_hp_coeffs = design_biquad_butterworth(cal_low, self.samplerate, "high")
-        self.cal_lp_coeffs = design_biquad_butterworth(cal_high, self.samplerate, "low")
+        // Bandpass (800–6000 Hz)
+        const lowcut = Math.min(800.0, 0.15 * this.fs);
+        const highcut = Math.min(6000.0, 0.45 * this.fs);
+        this.hp = designBiquad(lowcut, this.fs, "high");
+        this.lp = designBiquad(highcut, this.fs, "low");
+        this.hz1 = 0; this.hz2 = 0;
+        this.lz1 = 0; this.lz2 = 0;
 
-        # Crisp 60 ms Click & Accent Waveforms with smooth 2 ms fade-out
-        duration = 0.06
-        n_click = int(self.samplerate * duration)
-        t = np.linspace(0, duration, n_click, endpoint=False)
-        fade_len = max(1, int(0.002 * self.samplerate))
-        fade_out = np.ones(n_click, dtype=np.float64)
-        fade_out[-fade_len:] = np.linspace(1.0, 0.0, fade_len)
+        // 6 ms envelope follower
+        this.envDecay = Math.exp(-1.0 / (0.006 * this.fs));
+        this.envAlpha = 1.0 - this.envDecay;
+        this.envVal = 0;
 
-        self.click_sound = (
-            0.45 * (np.sin(2 * np.pi * 800 * t) + 0.5 * np.sin(2 * np.pi * 1600 * t))
-            * np.exp(-t * 50) * fade_out
-        ).astype(np.float32)
-        self.accent_sound = (
-            0.70 * (np.sin(2 * np.pi * 1100 * t) + 0.5 * np.sin(2 * np.pi * 2200 * t))
-            * np.exp(-t * 45) * fade_out
-        ).astype(np.float32)
-
-        # 3-chirp calibration sequence with 0.40 s silent pre-roll
-        self.cal_preroll_samples = int(self.samplerate * 0.40)
-        self.cal_spacing_samples = int(self.samplerate * 0.65)
-        self.cal_num_chirps = 3
-        self.cal_probe = self._build_calibration_probe()
-        self.cal_play_buf = self._build_calibration_sequence()
-        self.cal_record_buf = np.zeros(len(self.cal_play_buf), dtype=np.float32)
-
-        self.plot_env = np.zeros(self.blocks_in_window, dtype=np.float32)
-        self.plot_peaks = np.zeros(self.blocks_in_window, dtype=np.float32)
-        self._redraw_canvas(locked=False, active_bpm=None, vis_anchor=0.0)
-
-    def _build_calibration_probe(self):
-        dur = 0.06
-        t = np.linspace(0, dur, int(self.samplerate * dur), endpoint=False)
-        f0 = 800.0
-        f1 = min(4500.0, 0.42 * self.samplerate)
-        phase = 2 * np.pi * (f0 * t + 0.5 * (f1 - f0) * (t ** 2) / dur)
-        window = np.hanning(len(t))
-        return (0.90 * np.sin(phase) * window).astype(np.float32)
-
-    def _build_calibration_sequence(self):
-        total_len = self.cal_preroll_samples + self.cal_num_chirps * self.cal_spacing_samples
-        seq = np.zeros(total_len, dtype=np.float32)
-        for k in range(self.cal_num_chirps):
-            start = self.cal_preroll_samples + k * self.cal_spacing_samples
-            seq[start:start + len(self.cal_probe)] = self.cal_probe
-        return seq
-
-    # -------------------------------------------------------------------------
-    # 3-Chirp Median-Consensus Auto-Calibration (Pure NumPy FFT + Analytic Env)
-    # -------------------------------------------------------------------------
-    def trigger_auto_calibration(self):
-        if self.stream is None:
-            messagebox.showinfo("Start Audio First", "Click START before running Auto-Calibrate.")
-            return
-        with self.state_lock:
-            self.metro = MetronomeState(running=False, bpm=None)
-            self.armed_bpm = None
-            self.predicted_beat4_sample = None
-            self.detected_peaks.clear()
-            self.cal_play_ptr = 0
-            self.cal_rec_ptr = 0
-            self.cal_record_buf.fill(0)
-            self.cal_done_pending = False
-            self.calibrating = True
-        self.bpmvar.set("CALIBRATING...")
-
-    def _finish_calibration(self):
-        rec_filtered = apply_biquad_cascade_array(
-            self.cal_record_buf, self.cal_hp_coeffs, self.cal_lp_coeffs
-        )
-        probe_filtered = apply_biquad_cascade_array(
-            self.cal_probe, self.cal_hp_coeffs, self.cal_lp_coeffs
-        )
-
-        min_lag = int(0.010 * self.samplerate)
-        max_lag = int(0.550 * self.samplerate)
-        probe_len = len(probe_filtered)
-        seg_len = probe_len + max_lag
-
-        nfft = 1 << (seg_len + probe_len - 2).bit_length()
-        probe_fft_conj = np.conj(np.fft.fft(probe_filtered, n=nfft))
-
-        # Analytic-signal (Hilbert) frequency-domain multiplier
-        hilb_mult = np.zeros(nfft, dtype=np.float64)
-        hilb_mult[0] = 1.0
-        hilb_mult[nfft // 2] = 1.0
-        hilb_mult[1:nfft // 2] = 2.0
-
-        norm_envelopes = []
-        indiv_lags = []
-
-        for k in range(self.cal_num_chirps):
-            start = self.cal_preroll_samples + k * self.cal_spacing_samples
-            seg = rec_filtered[start:start + seg_len]
-            if len(seg) < seg_len:
-                continue
-            seg_fft = np.fft.fft(seg, n=nfft)
-            analytic_corr = np.fft.ifft(seg_fft * probe_fft_conj * hilb_mult)
-            env = np.abs(analytic_corr[min_lag:max_lag])
-            noise_floor = float(np.median(env)) + 1e-9
-            norm_envelopes.append(env / noise_floor)
-            indiv_lags.append(int(np.argmax(env)) + min_lag)
-
-        if len(norm_envelopes) < 2:
-            self.bpmvar.set("CAL FAILED")
-            return
-
-        consensus_env = np.median(np.vstack(norm_envelopes), axis=0)
-        peak_lag = int(np.argmax(consensus_env)) + min_lag
-        peak_snr = float(np.max(consensus_env))
-
-        tol_samples = int(0.005 * self.samplerate)
-        agree_count = sum(1 for lag in indiv_lags if abs(lag - peak_lag) <= tol_samples)
-
-        if peak_snr < 3.5 or agree_count < 2:
-            self.bpmvar.set("CAL FAILED (LOW SNR)")
-            messagebox.showwarning(
-                "Calibration Weak or Inconsistent",
-                "Could not reliably lock onto the 3 calibration chirps.\n\n"
-                "Tips:\n"
-                "• Turn up speaker volume and stay quiet during the ~2.4s sweep.\n"
-                "• On Windows, turn OFF 'Audio Enhancements' / Echo Cancellation\n"
-                "  on your Microphone and Speakers in Sound Settings.",
-            )
-            return
-
-        measured_ms = round((peak_lag / self.samplerate) * 1000.0, 1)
-        self.roundtrip_ms_var.set(measured_ms)
-        self.roundtrip_ms = measured_ms
-        self._save_config()
-        self.bpmvar.set(f"CAL: {measured_ms:.1f} ms")
-        self.master.after(1200, self.reset_listen_state)
-
-    # -------------------------------------------------------------------------
-    # Config Persistence
-    # -------------------------------------------------------------------------
-    def _load_config(self):
-        if os.path.exists(CONFIG_FILE):
-            try:
-                with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                    return json.load(f)
-            except Exception:
-                pass
-        return {"threshold": 0.07, "roundtrip_ms": 40.0}
-
-    def _save_config(self):
-        in_name = None
-        out_name = None
-        try:
-            devices = sd.query_devices()
-            in_lbl = self.input_dev_var.get()
-            out_lbl = self.output_dev_var.get()
-            if in_lbl in self.input_dev_map:
-                in_name = devices[self.input_dev_map[in_lbl]]["name"]
-            if out_lbl in self.output_dev_map:
-                out_name = devices[self.output_dev_map[out_lbl]]["name"]
-        except Exception:
-            pass
-
-        data = {
-            "threshold": round(float(self.threshold_var.get()), 4),
-            "roundtrip_ms": round(float(self.roundtrip_ms_var.get()), 1),
-            "hostapi_name": self.hostapi_var.get() or None,
-            "input_device_name": in_name,
-            "output_device_name": out_name,
+        // Precompute 60 ms click & accent sounds
+        const nClick = Math.floor(this.fs * 0.06);
+        const fadeLen = Math.max(1, Math.floor(0.002 * this.fs));
+        this.clickSound = new Float32Array(nClick);
+        this.accentSound = new Float32Array(nClick);
+        for (let i = 0; i < nClick; i++) {
+          const t = i / this.fs;
+          const fade = i >= nClick - fadeLen ? (nClick - 1 - i) / fadeLen : 1.0;
+          this.clickSound[i] = 0.45 * (Math.sin(2 * Math.PI * 800 * t) + 0.5 * Math.sin(2 * Math.PI * 1600 * t)) * Math.exp(-t * 50) * fade;
+          this.accentSound[i] = 0.70 * (Math.sin(2 * Math.PI * 1100 * t) + 0.5 * Math.sin(2 * Math.PI * 2200 * t)) * Math.exp(-t * 45) * fade;
         }
-        try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-        except Exception:
-            pass
-
-    # -------------------------------------------------------------------------
-    # UI Construction (Pure Tkinter + Native Canvas)
-    # -------------------------------------------------------------------------
-    def create_widgets(self):
-        header = tk.Frame(self.master, bg="#1e1e1e")
-        header.pack(pady=(12, 4), fill=tk.X)
-
-        tk.Label(
-            header, text="TAIKO TRAINER", fg="#00FF41", bg="#1e1e1e",
-            font=("Arial", 20, "bold"),
-        ).pack()
-
-        self.bpmlabel = tk.Label(
-            header, textvariable=self.bpmvar, fg="white", bg="#1e1e1e",
-            font=("Arial", 18, "bold"),
-        )
-        self.bpmlabel.pack(pady=2)
-
-        tk.Label(
-            header, textvariable=self.driver_info_var, fg="#888888", bg="#1e1e1e",
-            font=("Arial", 8),
-        ).pack()
-
-        led_frame = tk.Frame(header, bg="#1e1e1e")
-        led_frame.pack(pady=4)
-        self.leds = []
-        for _ in range(4):
-            lbl = tk.Label(led_frame, text="●", fg="#444444", bg="#1e1e1e", font=("Arial", 16))
-            lbl.pack(side=tk.LEFT, padx=6)
-            self.leds.append(lbl)
-
-        # --- Audio Device Selector ---
-        dev_frame = tk.LabelFrame(
-            self.master, text=" Audio Interface ", fg="#cccccc", bg="#1e1e1e",
-            font=("Arial", 9, "bold"), padx=10, pady=6, bd=1, relief=tk.GROOVE,
-        )
-        dev_frame.pack(pady=4, padx=20, fill=tk.X)
-
-        tk.Label(dev_frame, text="API:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)).grid(
-            row=0, column=0, sticky="w", padx=(0, 4)
-        )
-        self.hostapi_combo = ttk.Combobox(
-            dev_frame, textvariable=self.hostapi_var, state="readonly", width=18, font=("Arial", 9)
-        )
-        self.hostapi_combo.grid(row=0, column=1, padx=(0, 10), sticky="ew")
-        self.hostapi_combo.bind("<<ComboboxSelected>>", self.on_hostapi_change)
-
-        tk.Label(dev_frame, text="Input:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)).grid(
-            row=0, column=2, sticky="w", padx=(0, 4)
-        )
-        self.input_dev_combo = ttk.Combobox(
-            dev_frame, textvariable=self.input_dev_var, state="readonly", width=26, font=("Arial", 9)
-        )
-        self.input_dev_combo.grid(row=0, column=3, padx=(0, 10), sticky="ew")
-        self.input_dev_combo.bind("<<ComboboxSelected>>", self.on_device_change)
-
-        tk.Label(dev_frame, text="Output:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)).grid(
-            row=0, column=4, sticky="w", padx=(0, 4)
-        )
-        self.output_dev_combo = ttk.Combobox(
-            dev_frame, textvariable=self.output_dev_var, state="readonly", width=26, font=("Arial", 9)
-        )
-        self.output_dev_combo.grid(row=0, column=5, padx=(0, 8), sticky="ew")
-        self.output_dev_combo.bind("<<ComboboxSelected>>", self.on_device_change)
-
-        self.refresh_dev_btn = tk.Button(
-            dev_frame, text="Refresh", command=self.refresh_audio_devices,
-            bg="#444444", fg="white", font=("Arial", 8, "bold"), padx=6,
-        )
-        self.refresh_dev_btn.grid(row=0, column=6)
-
-        dev_frame.columnconfigure(3, weight=1)
-        dev_frame.columnconfigure(5, weight=1)
-
-        # --- Manual BPM & Rudiment Controls ---
-        controls_frame = tk.Frame(self.master, bg="#1e1e1e")
-        controls_frame.pack(pady=6)
-
-        tk.Label(
-            controls_frame, text="Manual BPM:", fg="white", bg="#1e1e1e", font=("Arial", 10)
-        ).pack(side=tk.LEFT, padx=5)
-        self.manual_bpm_entry = tk.Entry(
-            controls_frame, width=7, font=("Arial", 11), justify="center"
-        )
-        self.manual_bpm_entry.pack(side=tk.LEFT, padx=4)
-        self.manual_bpm_entry.bind("<Return>", self.apply_manual_bpm)
-
-        tk.Button(
-            controls_frame, text="Apply", command=self.apply_manual_bpm,
-            bg="#007bff", fg="white", font=("Arial", 9, "bold"), padx=6,
-        ).pack(side=tk.LEFT, padx=4)
-
-        tk.Label(
-            controls_frame, text="Rudiment:", fg="white", bg="#1e1e1e", font=("Arial", 10)
-        ).pack(side=tk.LEFT, padx=(16, 5))
-        self.rudiment_combo = ttk.Combobox(
-            controls_frame, textvariable=self.rudiment_var,
-            values=list(RUDIMENTS.keys()), state="readonly", width=18, font=("Arial", 10),
-        )
-        self.rudiment_combo.pack(side=tk.LEFT, padx=4)
-        self.rudiment_combo.bind("<<ComboboxSelected>>", self.on_rudiment_change)
-
-        # --- Threshold & Latency Sliders ---
-        sliders_frame = tk.Frame(self.master, bg="#1e1e1e")
-        sliders_frame.pack(pady=4, fill=tk.X, padx=25)
-
-        tk.Label(
-            sliders_frame, text="Mic Threshold:", fg="#cccccc", bg="#1e1e1e", font=("Arial", 9)
-        ).grid(row=0, column=0, sticky="w")
-        self.thresh_slider = tk.Scale(
-            sliders_frame, from_=0.01, to=0.45, resolution=0.005, orient=tk.HORIZONTAL,
-            variable=self.threshold_var, bg="#1e1e1e", fg="white", highlightthickness=0,
-            troughcolor="#333333", length=160, command=self._on_slider_change,
-        )
-        self.thresh_slider.grid(row=0, column=1, padx=(5, 15))
-
-        tk.Label(
-            sliders_frame, text="Round-Trip Latency (ms):", fg="#cccccc", bg="#1e1e1e",
-            font=("Arial", 9),
-        ).grid(row=0, column=2, sticky="w")
-        self.cal_slider = tk.Scale(
-            sliders_frame, from_=0.0, to=550.0, resolution=1.0, orient=tk.HORIZONTAL,
-            variable=self.roundtrip_ms_var, bg="#1e1e1e", fg="white", highlightthickness=0,
-            troughcolor="#333333", length=160, command=self._on_slider_change,
-        )
-        self.cal_slider.grid(row=0, column=3, padx=5)
-
-        self.cal_btn = tk.Button(
-            sliders_frame, text="Auto-Calibrate", command=self.trigger_auto_calibration,
-            bg="#6f42c1", fg="white", font=("Arial", 9, "bold"), padx=8, state=tk.DISABLED,
-        )
-        self.cal_btn.grid(row=0, column=4, padx=(10, 0))
-
-        # --- Native Tkinter Canvas Visualizer (Replaces Matplotlib) ---
-        self.plot_canvas = tk.Canvas(
-            self.master, width=self.canvas_w, height=self.canvas_h,
-            bg="#181818", highlightthickness=1, highlightbackground="#333333",
-        )
-        self.plot_canvas.pack(fill=tk.BOTH, expand=True, padx=20, pady=6)
-        self.plot_canvas.bind("<Configure>", self._on_canvas_resize)
-
-        self.grid_line_ids = [
-            self.plot_canvas.create_line(-10, 0, -10, 1, fill="#00B4D8", dash=(2, 4), width=1.2)
-            for _ in range(self.max_grid_lines)
-        ]
-        self.peak_line_ids = [
-            self.plot_canvas.create_line(-10, 0, -10, 1, fill="#FF3B30", width=1.4)
-            for _ in range(self.max_grid_lines + 16)
-        ]
-        self.thresh_line_id = self.plot_canvas.create_line(
-            0, 0, self.canvas_w, 0, fill="#FFD60A", dash=(5, 4), width=1.1
-        )
-        self.env_line_id = self.plot_canvas.create_line(
-            0, self.canvas_h, self.canvas_w, self.canvas_h, fill="#00FF41", width=1.5
-        )
-
-        # --- Action Buttons ---
-        btn_frame = tk.Frame(self.master, bg="#1e1e1e")
-        btn_frame.pack(pady=12)
-
-        self.start_btn = tk.Button(
-            btn_frame, text="START", command=self.start_audio,
-            bg="#28a745", fg="white", width=13, font=("Arial", 10, "bold"),
-        )
-        self.start_btn.grid(row=0, column=0, padx=8)
-
-        self.relisten_btn = tk.Button(
-            btn_frame, text="RE-LISTEN (Space)", command=self.reset_listen_state,
-            bg="#ff9800", fg="white", width=17, font=("Arial", 10, "bold"),
-            state=tk.DISABLED,
-        )
-        self.relisten_btn.grid(row=0, column=1, padx=8)
-
-        self.stop_btn = tk.Button(
-            btn_frame, text="STOP", command=self.stop_audio,
-            bg="#dc3545", fg="white", width=13, font=("Arial", 10, "bold"),
-            state=tk.DISABLED,
-        )
-        self.stop_btn.grid(row=0, column=2, padx=8)
-
-    def _on_canvas_resize(self, event):
-        self.canvas_w = max(100, event.width)
-        self.canvas_h = max(80, event.height)
-        self._update_threshold_line()
-
-    def _update_threshold_line(self):
-        y_thresh = self.canvas_h * (1.0 - min(self.threshold, 0.5) / 0.5)
-        self.plot_canvas.coords(self.thresh_line_id, 0, y_thresh, self.canvas_w, y_thresh)
-
-    def _on_slider_change(self, _=None):
-        self.threshold = float(self.threshold_var.get())
-        self.roundtrip_ms = float(self.roundtrip_ms_var.get())
-        self._update_threshold_line()
-        self._save_config()
-
-    # -------------------------------------------------------------------------
-    # Metronome State Controls
-    # -------------------------------------------------------------------------
-    def apply_manual_bpm(self, _event=None):
-        if self.stream is None:
-            messagebox.showinfo("Start Audio First", "Click START before setting a manual BPM.")
-            return
-
-        val = self.manual_bpm_entry.get().strip()
-        try:
-            new_bpm = float(val)
-            if new_bpm <= 0 or new_bpm > MAX_BPM:
-                raise ValueError
-            bpm_rounded = round(new_bpm, 1)
-            self.bpmvar.set(f"{bpm_rounded:.1f} BPM")
-            rt_samples = (self.roundtrip_ms / 1000.0) * self.samplerate
-            with self.state_lock:
-                self.armed_bpm = None
-                self.predicted_beat4_sample = None
-                self.detected_peaks.clear()
-                self.active_rudiment = self.target_rudiment
-                self.metro = MetronomeState(
-                    running=True,
-                    bpm=bpm_rounded,
-                    samples_until_next_count=0.0,
-                    current_count_index=0,
-                    active_clicks=[],
-                    visual_anchor_sample=float(self.total_samples + rt_samples),
-                )
-        except ValueError:
-            messagebox.showerror("Invalid Input", f"Enter a numeric BPM between 1 and {int(MAX_BPM)}.")
-
-    def on_rudiment_change(self, _event=None):
-        with self.state_lock:
-            self.target_rudiment = self.rudiment_var.get()
-
-    def reset_listen_state(self, event=None):
-        if event is not None and event.widget == self.manual_bpm_entry:
-            return
-        if self.stream is None:
-            return
-        with self.state_lock:
-            self.metro = MetronomeState(running=False, bpm=None)
-            self.armed_bpm = None
-            self.predicted_beat4_sample = None
-            self.detected_peaks.clear()
-            self.pending_ui_bpm = None
-        self.bpmvar.set("LISTENING...")
-        self.manual_bpm_entry.delete(0, tk.END)
-        for led in self.leds:
-            led.config(fg="#444444")
-
-    # -------------------------------------------------------------------------
-    # Unified Full-Duplex Audio Callback (Zero SciPy, Zero Tkinter)
-    # -------------------------------------------------------------------------
-    def duplex_callback(self, indata, outdata, frames, _time_info, _status):
-        outdata.fill(0)
-
-        with self.state_lock:
-            is_calibrating = self.calibrating
-
-        if is_calibrating:
-            if self.cal_play_ptr < len(self.cal_play_buf):
-                n_play = min(frames, len(self.cal_play_buf) - self.cal_play_ptr)
-                outdata[:n_play, 0] = self.cal_play_buf[self.cal_play_ptr:self.cal_play_ptr + n_play]
-                self.cal_play_ptr += n_play
-
-            if self.cal_rec_ptr < len(self.cal_record_buf):
-                n_rec = min(frames, len(self.cal_record_buf) - self.cal_rec_ptr)
-                self.cal_record_buf[self.cal_rec_ptr:self.cal_rec_ptr + n_rec] = indata[:n_rec, 0]
-                self.cal_rec_ptr += n_rec
-            else:
-                with self.state_lock:
-                    self.calibrating = False
-                    self.cal_done_pending = True
-
-            self.total_samples += frames
-            return
-
-        # Fast sample-by-sample Biquad Bandpass + Envelope + Rising-Edge Detector
-        hb0, hb1, hb2, ha1, ha2 = self.hp_coeffs
-        lb0, lb1, lb2, la1, la2 = self.lp_coeffs
-        hz1, hz2 = self.hp_z1, self.hp_z2
-        lz1, lz2 = self.lp_z1, self.lp_z2
-        env_decay, env_alpha, env = self.env_decay, self.env_alpha, self.env_val
-
-        block_start = self.total_samples
-        thresh = self.threshold
-        release_thresh = thresh * 0.5
-        in_hit = self.in_hit
-        last_peak = self.last_peak_sample
-        min_dist = self.min_peak_dist
-
-        max_env = 0.0
-        peak_in_block = 0.0
-        detected_in_block = []
-
-        for idx, x in enumerate(indata[:, 0].tolist()):
-            yh = hb0 * x + hz1
-            hz1 = hb1 * x - ha1 * yh + hz2
-            hz2 = hb2 * x - ha2 * yh
-
-            yl = lb0 * yh + lz1
-            lz1 = lb1 * yh - la1 * yl + lz2
-            lz2 = lb2 * yh - la2 * yl
-
-            env = env * env_decay + env_alpha * (yl if yl >= 0.0 else -yl)
-            if env > max_env:
-                max_env = env
-
-            if not in_hit and env >= thresh:
-                abs_sample = block_start + idx
-                if (abs_sample - last_peak) >= min_dist:
-                    last_peak = abs_sample
-                    in_hit = True
-                    peak_in_block = 0.48
-                    detected_in_block.append(abs_sample)
-            elif in_hit and env < release_thresh:
-                in_hit = False
-
-        self.hp_z1, self.hp_z2 = hz1, hz2
-        self.lp_z1, self.lp_z2 = lz1, lz2
-        self.env_val = env
-        self.in_hit = in_hit
-        self.last_peak_sample = last_peak
-
-        for abs_sample in detected_in_block:
-            self._handle_count_in_peak(abs_sample, block_start)
-
-        self.total_samples += frames
-        self.vis_queue.append((max_env, peak_in_block))
-
-        # Sample-accurate polyphonic metronome synthesis
-        with self.state_lock:
-            if not self.metro.running or self.metro.bpm is None:
-                return
-
-            current_bpm = self.metro.bpm
-            current_frame = 0
-            safety = 0
-
-            while current_frame < frames and safety < 64:
-                safety += 1
-                rudiment = RUDIMENTS.get(self.active_rudiment, RUDIMENTS["don"])
-                counts_per_beat = rudiment["counts_per_beat"]
-                clicks = rudiment["clicks"]
-                total_counts = rudiment["beats"] * counts_per_beat
-                exact_interval = self.samplerate * (60.0 / current_bpm / counts_per_beat)
-
-                if self.metro.samples_until_next_count <= 0.5:
-                    if self.metro.current_count_index == 0:
-                        self.active_rudiment = self.target_rudiment
-                        rudiment = RUDIMENTS.get(self.active_rudiment, RUDIMENTS["don"])
-                        counts_per_beat = rudiment["counts_per_beat"]
-                        clicks = rudiment["clicks"]
-                        total_counts = rudiment["beats"] * counts_per_beat
-                        exact_interval = self.samplerate * (60.0 / current_bpm / counts_per_beat)
-
-                    self.metro.current_count_index %= total_counts
-
-                    if self.metro.current_count_index in clicks:
-                        is_accent = (self.metro.current_count_index == clicks[0])
-                        self.metro.active_clicks.append([0, is_accent])
-                        if len(self.metro.active_clicks) > 8:
-                            self.metro.active_clicks.pop(0)
-
-                    self.metro.current_count_index = (self.metro.current_count_index + 1) % total_counts
-                    self.metro.samples_until_next_count += exact_interval
-
-                wait_samples = max(1, int(round(self.metro.samples_until_next_count)))
-                chunk = min(frames - current_frame, wait_samples)
-
-                if self.metro.active_clicks:
-                    still_active = []
-                    for voice in self.metro.active_clicks:
-                        ptr, is_accent = voice
-                        sound = self.accent_sound if is_accent else self.click_sound
-                        rem = len(sound) - ptr
-                        if rem > 0:
-                            n_mix = min(chunk, rem)
-                            outdata[current_frame:current_frame + n_mix, 0] += sound[ptr:ptr + n_mix]
-                            voice[0] = ptr + n_mix
-                            if voice[0] < len(sound):
-                                still_active.append(voice)
-                    self.metro.active_clicks = still_active
-
-                self.metro.samples_until_next_count -= chunk
-                current_frame += chunk
-
-        np.clip(outdata, -1.0, 1.0, out=outdata)
-
-    def _handle_count_in_peak(self, abs_sample, block_start):
-        with self.state_lock:
-            if self.metro.bpm is not None:
-                return
-
-            if self.detected_peaks and (abs_sample - self.detected_peaks[-1]) > SILENCE_RESET_SEC * self.samplerate:
-                self.detected_peaks.clear()
-                self.armed_bpm = None
-                self.predicted_beat4_sample = None
-
-            self.detected_peaks.append(abs_sample)
-
-            if self.armed_bpm is not None and self.predicted_beat4_sample is not None:
-                expected_interval = self.samplerate * (60.0 / self.armed_bpm)
-                phase_error = abs_sample - self.predicted_beat4_sample
-
-                if abs(phase_error) <= 0.20 * expected_interval and len(self.detected_peaks) >= 4:
-                    t0, t1, t2, t3 = list(self.detected_peaks)[-4:]
-
-                    # 4-point OLS linear regression for tempo & stabilized Beat 4 phase
-                    refined_interval = 0.3 * (t3 - t0) + 0.1 * (t2 - t1)
-                    t4_anchor = 0.25 * (t0 + t1 + t2 + t3) + 1.5 * refined_interval
-
-                    final_bpm = round(60.0 * self.samplerate / refined_interval, 1)
-
-                    if MIN_BPM <= final_bpm <= MAX_BPM:
-                        beat_interval = self.samplerate * (60.0 / final_bpm)
-                        rt_samples = (self.roundtrip_ms / 1000.0) * self.samplerate
-
-                        elapsed_since_4th = (block_start - t4_anchor) + rt_samples
-                        beats_ahead = max(1, int(math.ceil(elapsed_since_4th / beat_interval)))
-                        delay_samples = max(0.0, (beats_ahead * beat_interval) - elapsed_since_4th)
-
-                        self.active_rudiment = self.target_rudiment
-                        rudiment = RUDIMENTS.get(self.active_rudiment, RUDIMENTS["don"])
-                        cpb = rudiment["counts_per_beat"]
-                        total_counts = rudiment["beats"] * cpb
-                        start_count_idx = ((beats_ahead - 1) * cpb) % total_counts
-
-                        self.metro = MetronomeState(
-                            running=True,
-                            bpm=final_bpm,
-                            samples_until_next_count=float(delay_samples),
-                            current_count_index=start_count_idx,
-                            active_clicks=[],
-                            visual_anchor_sample=float(t4_anchor),
-                        )
-                        self.armed_bpm = None
-                        self.predicted_beat4_sample = None
-                        self.pending_ui_bpm = final_bpm
-                        return
-
-                self.armed_bpm = None
-                self.predicted_beat4_sample = None
-
-            if len(self.detected_peaks) >= 3:
-                t0, t1, t2 = list(self.detected_peaks)[-3:]
-                int0 = t1 - t0
-                int1 = t2 - t1
-                mean_int = 0.5 * (int0 + int1)
-
-                if mean_int > 0 and abs(int1 - int0) <= 0.15 * mean_int:
-                    candidate_bpm = 60.0 * self.samplerate / mean_int
-                    if MIN_BPM <= candidate_bpm <= MAX_BPM:
-                        self.armed_bpm = candidate_bpm
-                        self.predicted_beat4_sample = t2 + mean_int
-
-    # -------------------------------------------------------------------------
-    # Native Canvas Animation Loop (~33 FPS)
-    # -------------------------------------------------------------------------
-    def _schedule_plot_update(self):
-        if self.stream is None:
-            return
-        self.update_plot()
-        self.plot_after_id = self.master.after(30, self._schedule_plot_update)
-
-    def update_plot(self):
-        with self.state_lock:
-            cal_done = self.cal_done_pending
-            self.cal_done_pending = False
-
-            bpm_update = self.pending_ui_bpm
-            self.pending_ui_bpm = None
-
-            if (
-                self.metro.bpm is None
-                and self.detected_peaks
-                and (self.total_samples - self.detected_peaks[-1]) > SILENCE_RESET_SEC * self.samplerate
-            ):
-                self.detected_peaks.clear()
-                self.armed_bpm = None
-                self.predicted_beat4_sample = None
-
-            locked = self.metro.bpm is not None
-            active_bpm = self.metro.bpm
-            vis_anchor = self.metro.visual_anchor_sample
-            is_armed = self.armed_bpm is not None
-            peak_count = len(self.detected_peaks)
-
-        if cal_done:
-            self._finish_calibration()
-
-        if bpm_update is not None:
-            self.bpmvar.set(f"{bpm_update:.1f} BPM")
-            self.manual_bpm_entry.delete(0, tk.END)
-            self.manual_bpm_entry.insert(0, f"{bpm_update:.1f}")
-
-        if locked:
-            for led in self.leds:
-                led.config(fg="#00FF41")
-        elif is_armed:
-            for i, led in enumerate(self.leds):
-                led.config(fg="#FF9F0A" if i < 3 else "#444444")
-        else:
-            count = min(3, peak_count)
-            for i, led in enumerate(self.leds):
-                led.config(fg="#FFD60A" if i < count else "#444444")
-
-        drained = []
-        while self.vis_queue:
-            try:
-                drained.append(self.vis_queue.popleft())
-            except IndexError:
-                break
-
-        if drained:
-            envs = np.array([d[0] for d in drained], dtype=np.float32)
-            pks = np.array([d[1] for d in drained], dtype=np.float32)
-            shift = len(envs)
-            if shift >= self.blocks_in_window:
-                self.plot_env[:] = envs[-self.blocks_in_window:]
-                self.plot_peaks[:] = pks[-self.blocks_in_window:]
-            else:
-                self.plot_env = np.roll(self.plot_env, -shift)
-                self.plot_env[-shift:] = envs
-                self.plot_peaks = np.roll(self.plot_peaks, -shift)
-                self.plot_peaks[-shift:] = pks
-
-        self._redraw_canvas(locked, active_bpm, vis_anchor)
-
-    def _redraw_canvas(self, locked: bool, active_bpm: float | None, vis_anchor: float):
-        w = self.canvas_w
-        h = self.canvas_h
-        n = self.blocks_in_window
-        if n < 2:
-            return
-
-        x_scale = w / (n - 1)
-        y_scale = (h - 4.0) / 0.5
-
-        # Green envelope polyline
-        coords = []
-        for i, val in enumerate(self.plot_env.tolist()):
-            v = 0.5 if val > 0.5 else (0.0 if val < 0.0 else val)
-            coords.append(i * x_scale)
-            coords.append((h - 2.0) - v * y_scale)
-        self.plot_canvas.coords(self.env_line_id, *coords)
-
-        # Red onset spikes
-        peak_indices = np.flatnonzero(self.plot_peaks > 0.0).tolist()
-        top_y = (h - 2.0) - 0.48 * y_scale
-        for idx, line_id in enumerate(self.peak_line_ids):
-            if idx < len(peak_indices):
-                px = peak_indices[idx] * x_scale
-                self.plot_canvas.coords(line_id, px, h - 2.0, px, top_y)
-            else:
-                self.plot_canvas.coords(line_id, -10, 0, -10, 1)
-
-        # Blue beat grid lines
-        for line_id in self.grid_line_ids:
-            self.plot_canvas.coords(line_id, -10, 0, -10, 1)
-
-        if locked and active_bpm:
-            beat_samples = self.samplerate * (60.0 / active_bpm)
-            window_samples = n * self.blocksize
-            window_start = self.total_samples - window_samples
-            n_start = int(math.ceil((window_start - vis_anchor) / beat_samples))
-
-            for idx, line_id in enumerate(self.grid_line_ids):
-                beat_pos = vis_anchor + (n_start + idx) * beat_samples
-                block_x = (beat_pos - window_start) / self.blocksize
-                if 0.0 <= block_x < n:
-                    gx = block_x * x_scale
-                    self.plot_canvas.coords(line_id, gx, 0, gx, h)
-                elif block_x >= n:
-                    break
-
-        self._update_threshold_line()
-
-    # -------------------------------------------------------------------------
-    # Stream Lifecycle
-    # -------------------------------------------------------------------------
-    def _set_device_controls_state(self, enabled: bool):
-        combo_state = "readonly" if enabled else "disabled"
-        btn_state = tk.NORMAL if enabled else tk.DISABLED
-        self.hostapi_combo.config(state=combo_state)
-        self.input_dev_combo.config(state=combo_state)
-        self.output_dev_combo.config(state=combo_state)
-        self.refresh_dev_btn.config(state=btn_state)
-
-    def start_audio(self):
-        try:
-            stream_kwargs = self._get_stream_kwargs()
-            self._recompute_dsp_filters()
-
-            with self.state_lock:
-                self.total_samples = 0
-                self.last_peak_sample = -self.min_peak_dist
-                self.in_hit = False
-                self.armed_bpm = None
-                self.predicted_beat4_sample = None
-                self.pending_ui_bpm = None
-                self.calibrating = False
-                self.cal_done_pending = False
-                self.detected_peaks.clear()
-                self.metro = MetronomeState(running=False, bpm=None)
-
-            self.vis_queue.clear()
-            self.stream = sd.Stream(**stream_kwargs)
-            self.stream.start()
-
-            in_lat, out_lat = self.stream.latency
-            buf_ms = (in_lat + out_lat) * 1000.0
-            self.driver_info_var.set(
-                f"Driver: {self.hostapi_var.get()} | {self.samplerate} Hz | Buffer: {buf_ms:.1f} ms"
-            )
-
-            self._save_config()
-            self.bpmvar.set("LISTENING...")
-            self._set_device_controls_state(False)
-            self.start_btn.config(state=tk.DISABLED)
-            self.cal_btn.config(state=tk.NORMAL)
-            self.relisten_btn.config(state=tk.NORMAL)
-            self.stop_btn.config(state=tk.NORMAL)
-            self._schedule_plot_update()
-        except Exception as e:
-            self.stream = None
-            messagebox.showerror(
-                "Audio Error",
-                f"Could not start audio stream:\n{e}\n\n"
-                "Tip: Try matching Input and Output sample rates in OS sound settings, "
-                "or select a different Audio API.",
-            )
-
-    def stop_audio(self):
-        if self.plot_after_id is not None:
-            try:
-                self.master.after_cancel(self.plot_after_id)
-            except Exception:
-                pass
-            self.plot_after_id = None
-
-        with self.state_lock:
-            self.metro = MetronomeState(running=False, bpm=None)
-            self.calibrating = False
-            self.cal_done_pending = False
-            self.armed_bpm = None
-            self.predicted_beat4_sample = None
-            self.pending_ui_bpm = None
-            self.detected_peaks.clear()
-
-        self.bpmvar.set("--- BPM")
-        self.manual_bpm_entry.delete(0, tk.END)
-        self.plot_env.fill(0)
-        self.plot_peaks.fill(0)
-        self.vis_queue.clear()
-        self._redraw_canvas(locked=False, active_bpm=None, vis_anchor=0.0)
-
-        for led in self.leds:
-            led.config(fg="#444444")
-
-        if self.stream:
-            try:
-                self.stream.stop()
-                self.stream.close()
-            except Exception:
-                pass
-            self.stream = None
-
-        self._update_driver_status_preview()
-        self._set_device_controls_state(True)
-        self.start_btn.config(state=tk.NORMAL)
-        self.cal_btn.config(state=tk.DISABLED)
-        self.relisten_btn.config(state=tk.DISABLED)
-        self.stop_btn.config(state=tk.DISABLED)
-
-    def on_close(self):
-        self.stop_audio()
-        self.master.destroy()
-
-
-def main():
-    root = tk.Tk()
-    app = AudioVisualizerGUI(root)
-    root.mainloop()
-
-
-if __name__ == "__main__":
-    main()
+
+        // Calibration sequence (0.40s pre-roll + 3 chirps @ 0.65s spacing)
+        this.calPreroll = Math.floor(this.fs * 0.40);
+        this.calSpacing = Math.floor(this.fs * 0.65);
+        this.calNumChirps = 3;
+        const probeDur = 0.06;
+        const probeLen = Math.floor(this.fs * probeDur);
+        const f0 = 800.0, f1 = Math.min(4500.0, 0.42 * this.fs);
+        this.calProbe = new Float32Array(probeLen);
+        for (let i = 0; i < probeLen; i++) {
+          const t = i / this.fs;
+          const phase = 2 * Math.PI * (f0 * t + 0.5 * (f1 - f0) * t * t / probeDur);
+          const win = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (probeLen - 1)));
+          this.calProbe[i] = 0.90 * Math.sin(phase) * win;
+        }
+        this.calPlayBuf = new Float32Array(this.calPreroll + this.calNumChirps * this.calSpacing);
+        for (let k = 0; k < this.calNumChirps; k++) {
+          this.calPlayBuf.set(this.calProbe, this.calPreroll + k * this.calSpacing);
+        }
+
+        this.calibrating = false;
+        this.calPlayPtr = 0;
+        this.calRecPtr = 0;
+        this.calRecordBuf = null;
+
+        // Onset & count-in state
+        this.totalSamples = 0;
+        this.minPeakDist = Math.floor((this.fs * 60.0) / (MAX_BPM * 1.25));
+        this.lastPeakSample = -this.minPeakDist;
+        this.inHit = false;
+        this.detectedPeaks = [];
+        this.armedBpm = null;
+        this.predictedBeat4 = null;
+
+        // Metronome state
+        this.metro = {
+          running: false,
+          bpm: null,
+          samplesUntilNextCount: 0,
+          currentCountIndex: 0,
+          activeClicks: [],
+          visualAnchorSample: 0,
+        };
+
+        // Visual block accumulator (batches 256-sample blocks)
+        this.visCount = 0;
+        this.visMaxEnv = 0;
+        this.visPeak = 0;
+        this.visBatch = [];
+        this.stopped = false;
+
+        this.port.onmessage = (e) => this._onMessage(e.data);
+      }
+
+      _onMessage(msg) {
+        if (msg.type === "stop") {
+          this.stopped = true;
+        } else if (msg.type === "params") {
+          if (typeof msg.threshold === "number") this.threshold = msg.threshold;
+          if (typeof msg.roundtripMs === "number") this.roundtripMs = msg.roundtripMs;
+          if (typeof msg.rudiment === "string") this.targetRudiment = msg.rudiment;
+        } else if (msg.type === "reset") {
+          this.metro = { running: false, bpm: null, samplesUntilNextCount: 0, currentCountIndex: 0, activeClicks: [], visualAnchorSample: 0 };
+          this.armedBpm = null;
+          this.predictedBeat4 = null;
+          this.detectedPeaks = [];
+          this._emitStatus();
+        } else if (msg.type === "manualBpm") {
+          const rtSamples = (this.roundtripMs / 1000.0) * this.fs;
+          this.armedBpm = null;
+          this.predictedBeat4 = null;
+          this.detectedPeaks = [];
+          this.activeRudiment = this.targetRudiment;
+          this.metro = {
+            running: true,
+            bpm: msg.bpm,
+            samplesUntilNextCount: 0,
+            currentCountIndex: 0,
+            activeClicks: [],
+            visualAnchorSample: this.totalSamples + rtSamples,
+          };
+          this._emitStatus();
+        } else if (msg.type === "startCal") {
+          this.metro = { running: false, bpm: null, samplesUntilNextCount: 0, currentCountIndex: 0, activeClicks: [], visualAnchorSample: 0 };
+          this.armedBpm = null;
+          this.predictedBeat4 = null;
+          this.detectedPeaks = [];
+          this.calPlayPtr = 0;
+          this.calRecPtr = 0;
+          this.calRecordBuf = new Float32Array(this.calPlayBuf.length);
+          this.calibrating = true;
+        }
+      }
+
+      _emitStatus() {
+        this.port.postMessage({
+          type: "state",
+          locked: this.metro.bpm !== null,
+          bpm: this.metro.bpm,
+          visAnchor: this.metro.visualAnchorSample,
+          armed: this.armedBpm !== null,
+          peakCount: this.detectedPeaks.length,
+        });
+      }
+
+      _handleCountInPeak(absSample, blockStart) {
+        if (this.metro.bpm !== null) return;
+
+        const nPeaks = this.detectedPeaks.length;
+        if (nPeaks > 0 && (absSample - this.detectedPeaks[nPeaks - 1]) > SILENCE_RESET_SEC * this.fs) {
+          this.detectedPeaks = [];
+          this.armedBpm = null;
+          this.predictedBeat4 = null;
+        }
+
+        this.detectedPeaks.push(absSample);
+        if (this.detectedPeaks.length > 64) this.detectedPeaks.shift();
+
+        if (this.armedBpm !== null && this.predictedBeat4 !== null) {
+          const expectedInt = this.fs * (60.0 / this.armedBpm);
+          const phaseErr = absSample - this.predictedBeat4;
+
+          if (Math.abs(phaseErr) <= 0.20 * expectedInt && this.detectedPeaks.length >= 4) {
+            const len = this.detectedPeaks.length;
+            const t0 = this.detectedPeaks[len - 4];
+            const t1 = this.detectedPeaks[len - 3];
+            const t2 = this.detectedPeaks[len - 2];
+            const t3 = this.detectedPeaks[len - 1];
+
+            // 4-point OLS linear regression
+            const refinedInt = 0.3 * (t3 - t0) + 0.1 * (t2 - t1);
+            const t4Anchor = 0.25 * (t0 + t1 + t2 + t3) + 1.5 * refinedInt;
+            const finalBpm = Math.round((60.0 * this.fs / refinedInt) * 10) / 10;
+
+            if (finalBpm >= MIN_BPM && finalBpm <= MAX_BPM) {
+              const beatInt = this.fs * (60.0 / finalBpm);
+              const rtSamples = (this.roundtripMs / 1000.0) * this.fs;
+              const elapsed = (blockStart - t4Anchor) + rtSamples;
+              const beatsAhead = Math.max(1, Math.ceil(elapsed / beatInt));
+              const delaySamples = Math.max(0.0, beatsAhead * beatInt - elapsed);
+
+              this.activeRudiment = this.targetRudiment;
+              const rud = RUDIMENTS[this.activeRudiment] || RUDIMENTS.don;
+              const cpb = rud.counts_per_beat;
+              const totalCounts = rud.beats * cpb;
+              const startCountIdx = ((beatsAhead - 1) * cpb) % totalCounts;
+
+              this.metro = {
+                running: true,
+                bpm: finalBpm,
+                samplesUntilNextCount: delaySamples,
+                currentCountIndex: startCountIdx,
+                activeClicks: [],
+                visualAnchorSample: t4Anchor,
+              };
+              this.armedBpm = null;
+              this.predictedBeat4 = null;
+              this._emitStatus();
+              return;
+            }
+          }
+          this.armedBpm = null;
+          this.predictedBeat4 = null;
+        }
+
+        if (this.detectedPeaks.length >= 3) {
+          const len = this.detectedPeaks.length;
+          const t0 = this.detectedPeaks[len - 3];
+          const t1 = this.detectedPeaks[len - 2];
+          const t2 = this.detectedPeaks[len - 1];
+          const int0 = t1 - t0, int1 = t2 - t1;
+          const meanInt = 0.5 * (int0 + int1);
+          if (meanInt > 0 && Math.abs(int1 - int0) <= 0.15 * meanInt) {
+            const candBpm = (60.0 * this.fs) / meanInt;
+            if (candBpm >= MIN_BPM && candBpm <= MAX_BPM) {
+              this.armedBpm = candBpm;
+              this.predictedBeat4 = t2 + meanInt;
+            }
+          }
+        }
+        this._emitStatus();
+      }
+
+      process(inputs, outputs) {
+        if (this.stopped) return false;
+        const outCh = outputs[0] && outputs[0][0];
+        if (!outCh) return true;
+        outCh.fill(0);
+
+        const frames = outCh.length;
+        const inCh = inputs[0] && inputs[0][0];
+
+        if (this.calibrating) {
+          if (this.calPlayPtr < this.calPlayBuf.length) {
+            const nPlay = Math.min(frames, this.calPlayBuf.length - this.calPlayPtr);
+            outCh.set(this.calPlayBuf.subarray(this.calPlayPtr, this.calPlayPtr + nPlay), 0);
+            this.calPlayPtr += nPlay;
+          }
+          if (this.calRecPtr < this.calRecordBuf.length) {
+            const nRec = Math.min(frames, this.calRecordBuf.length - this.calRecPtr);
+            if (inCh) {
+              this.calRecordBuf.set(inCh.subarray(0, nRec), this.calRecPtr);
+            }
+            this.calRecPtr += nRec;
+          } else {
+            this.calibrating = false;
+            const recCopy = this.calRecordBuf;
+            const probeCopy = new Float32Array(this.calProbe);
+            this.calRecordBuf = null;
+            this.port.postMessage(
+              {
+                type: "calDone",
+                recordBuf: recCopy,
+                probeBuf: probeCopy,
+                sampleRate: this.fs,
+                preroll: this.calPreroll,
+                spacing: this.calSpacing,
+                numChirps: this.calNumChirps,
+              },
+              [recCopy.buffer, probeCopy.buffer]
+            );
+          }
+          this.totalSamples += frames;
+          return true;
+        }
+
+        // Real-time Biquad Bandpass + Envelope + Rising-Edge Detector
+        const [hb0, hb1, hb2, ha1, ha2] = this.hp;
+        const [lb0, lb1, lb2, la1, la2] = this.lp;
+        let hz1 = this.hz1, hz2 = this.hz2, lz1 = this.lz1, lz2 = this.lz2;
+        let env = this.envVal;
+        const envDecay = this.envDecay, envAlpha = this.envAlpha;
+        const blockStart = this.totalSamples;
+        const thresh = this.threshold, relThresh = thresh * 0.5;
+
+        for (let i = 0; i < frames; i++) {
+          const x = inCh ? inCh[i] : 0.0;
+          const yh = hb0 * x + hz1;
+          hz1 = hb1 * x - ha1 * yh + hz2;
+          hz2 = hb2 * x - ha2 * yh;
+          const yl = lb0 * yh + lz1;
+          lz1 = lb1 * yh - la1 * yl + lz2;
+          lz2 = lb2 * yh - la2 * yl;
+
+          env = env * envDecay + envAlpha * (yl >= 0 ? yl : -yl);
+          if (env > this.visMaxEnv) this.visMaxEnv = env;
+
+          if (!this.inHit && env >= thresh) {
+            const absSample = blockStart + i;
+            if (absSample - this.lastPeakSample >= this.minPeakDist) {
+              this.lastPeakSample = absSample;
+              this.inHit = true;
+              this.visPeak = 0.48;
+              this._handleCountInPeak(absSample, blockStart);
+            }
+          } else if (this.inHit && env < relThresh) {
+            this.inHit = false;
+          }
+
+          this.visCount++;
+          if (this.visCount >= VIS_BLOCK) {
+            this.visBatch.push(this.visMaxEnv, this.visPeak);
+            this.visCount = 0;
+            this.visMaxEnv = 0;
+            this.visPeak = 0;
+          }
+        }
+
+        this.hz1 = hz1; this.hz2 = hz2;
+        this.lz1 = lz1; this.lz2 = lz2;
+        this.envVal = env;
+        this.totalSamples += frames;
+
+        // Auto-expire stale count-in peaks on silence
+        if (
+          this.metro.bpm === null &&
+          this.detectedPeaks.length > 0 &&
+          this.totalSamples - this.detectedPeaks[this.detectedPeaks.length - 1] > SILENCE_RESET_SEC * this.fs
+        ) {
+          this.detectedPeaks = [];
+          this.armedBpm = null;
+          this.predictedBeat4 = null;
+          this._emitStatus();
+        }
+
+        // Send visual updates (~2 blocks = 512 samples ≈ 11 ms)
+        if (this.visBatch.length >= 4) {
+          this.port.postMessage({
+            type: "vis",
+            pairs: this.visBatch,
+            totalSamples: this.totalSamples,
+          });
+          this.visBatch = [];
+        }
+
+        // Polyphonic Metronome Synthesis
+        if (this.metro.running && this.metro.bpm !== null) {
+          let currentFrame = 0;
+          let safety = 0;
+          const bpm = this.metro.bpm;
+
+          while (currentFrame < frames && safety < 64) {
+            safety++;
+            let rud = RUDIMENTS[this.activeRudiment] || RUDIMENTS.don;
+            let cpb = rud.counts_per_beat;
+            let clicks = rud.clicks;
+            let totalCounts = rud.beats * cpb;
+            let exactInt = this.fs * (60.0 / bpm / cpb);
+
+            if (this.metro.samplesUntilNextCount <= 0.5) {
+              if (this.metro.currentCountIndex === 0) {
+                this.activeRudiment = this.targetRudiment;
+                rud = RUDIMENTS[this.activeRudiment] || RUDIMENTS.don;
+                cpb = rud.counts_per_beat;
+                clicks = rud.clicks;
+                totalCounts = rud.beats * cpb;
+                exactInt = this.fs * (60.0 / bpm / cpb);
+              }
+              this.metro.currentCountIndex %= totalCounts;
+              if (clicks.includes(this.metro.currentCountIndex)) {
+                const isAccent = this.metro.currentCountIndex === clicks[0];
+                this.metro.activeClicks.push([0, isAccent]);
+                if (this.metro.activeClicks.length > 8) this.metro.activeClicks.shift();
+              }
+              this.metro.currentCountIndex = (this.metro.currentCountIndex + 1) % totalCounts;
+              this.metro.samplesUntilNextCount += exactInt;
+            }
+
+            const waitSamples = Math.max(1, Math.round(this.metro.samplesUntilNextCount));
+            const chunk = Math.min(frames - currentFrame, waitSamples);
+
+            if (this.metro.activeClicks.length > 0) {
+              const stillActive = [];
+              for (let v = 0; v < this.metro.activeClicks.length; v++) {
+                const voice = this.metro.activeClicks[v];
+                const ptr = voice[0], isAccent = voice[1];
+                const sound = isAccent ? this.accentSound : this.clickSound;
+                const rem = sound.length - ptr;
+                if (rem > 0) {
+                  const nMix = Math.min(chunk, rem);
+                  for (let k = 0; k < nMix; k++) {
+                    outCh[currentFrame + k] += sound[ptr + k];
+                  }
+                  voice[0] = ptr + nMix;
+                  if (voice[0] < sound.length) stillActive.push(voice);
+                }
+              }
+              this.metro.activeClicks = stillActive;
+            }
+
+            this.metro.samplesUntilNextCount -= chunk;
+            currentFrame += chunk;
+          }
+
+          for (let i = 0; i < frames; i++) {
+            if (outCh[i] > 1.0) outCh[i] = 1.0;
+            else if (outCh[i] < -1.0) outCh[i] = -1.0;
+          }
+        }
+
+        return true;
+      }
+    }
+    registerProcessor("taiko-processor", TaikoProcessor);
+  `;
+
+  // --- Main Thread App State & UI Elements ---
+  const el = {
+    bpmDisplay: document.getElementById("bpmDisplay"),
+    driverInfo: document.getElementById("driverInfo"),
+    leds: [0, 1, 2, 3].map((i) => document.getElementById("led" + i)),
+    inputSelect: document.getElementById("inputSelect"),
+    outputSelect: document.getElementById("outputSelect"),
+    outputField: document.getElementById("outputField"),
+    refreshBtn: document.getElementById("refreshBtn"),
+    manualBpm: document.getElementById("manualBpm"),
+    applyBpmBtn: document.getElementById("applyBpmBtn"),
+    rudimentSelect: document.getElementById("rudimentSelect"),
+    threshSlider: document.getElementById("threshSlider"),
+    threshVal: document.getElementById("threshVal"),
+    rtSlider: document.getElementById("rtSlider"),
+    rtVal: document.getElementById("rtVal"),
+    calBtn: document.getElementById("calBtn"),
+    canvas: document.getElementById("scopeCanvas"),
+    startBtn: document.getElementById("startBtn"),
+    relistenBtn: document.getElementById("relistenBtn"),
+    stopBtn: document.getElementById("stopBtn"),
+    toast: document.getElementById("toast"),
+  };
+
+  // Populate rudiments
+  Object.keys(RUDIMENTS).forEach((name) => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    el.rudimentSelect.appendChild(opt);
+  });
+
+  // Load saved config
+  const cfg = (() => {
+    try { return JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}"); }
+    catch { return {}; }
+  })();
+  if (typeof cfg.threshold === "number") el.threshSlider.value = cfg.threshold;
+  if (typeof cfg.roundtripMs === "number") el.rtSlider.value = cfg.roundtripMs;
+  el.threshVal.textContent = Number(el.threshSlider.value).toFixed(3);
+  el.rtVal.textContent = `${Number(el.rtSlider.value).toFixed(1)} ms`;
+
+  function saveConfig() {
+    const data = {
+      threshold: Number(el.threshSlider.value),
+      roundtripMs: Number(el.rtSlider.value),
+      inputDeviceId: el.inputSelect.value || "",
+      outputDeviceId: el.outputSelect.value || "",
+    };
+    try { localStorage.setItem(CONFIG_KEY, JSON.stringify(data)); } catch {}
+  }
+
+  let audioCtx = null;
+  let micStream = null;
+  let workletNode = null;
+  let wakeLock = null;
+  let rafId = null;
+
+  let activeSampleRate = 48000;
+  let blocksInWindow = Math.floor((WINDOW_SEC * activeSampleRate) / BLOCK_SIZE);
+  let plotEnv = new Float32Array(blocksInWindow);
+  let plotPeaks = new Float32Array(blocksInWindow);
+  let totalSamples = 0;
+
+  let metroState = { locked: false, bpm: null, visAnchor: 0, armed: false, peakCount: 0 };
+
+  function showToast(msg, ms = 3500) {
+    el.toast.textContent = msg;
+    if (ms > 0) {
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => { if (el.toast.textContent === msg) el.toast.textContent = ""; }, ms);
+    }
+  }
+
+  // --- Audio Device Enumeration ---
+  async function populateDevices(useSaved = false) {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const prevIn = useSaved ? (cfg.inputDeviceId || "") : el.inputSelect.value;
+    const prevOut = useSaved ? (cfg.outputDeviceId || "") : el.outputSelect.value;
+
+    el.inputSelect.innerHTML = "";
+    const defIn = document.createElement("option");
+    defIn.value = "";
+    defIn.textContent = "Default Microphone";
+    el.inputSelect.appendChild(defIn);
+
+    let inCount = 0;
+    devices.filter((d) => d.kind === "audioinput").forEach((d) => {
+      if (!d.deviceId || d.deviceId === "default") return;
+      inCount++;
+      const opt = document.createElement("option");
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Microphone ${inCount}`;
+      el.inputSelect.appendChild(opt);
+    });
+    if ([...el.inputSelect.options].some((o) => o.value === prevIn)) el.inputSelect.value = prevIn;
+
+    const supportsSink = typeof AudioContext !== "undefined" && "setSinkId" in AudioContext.prototype;
+    el.outputField.style.display = supportsSink ? "flex" : "none";
+    if (supportsSink) {
+      el.outputSelect.innerHTML = "";
+      const defOut = document.createElement("option");
+      defOut.value = "";
+      defOut.textContent = "Default Speaker / Headphones";
+      el.outputSelect.appendChild(defOut);
+
+      let outCount = 0;
+      devices.filter((d) => d.kind === "audiooutput").forEach((d) => {
+        if (!d.deviceId || d.deviceId === "default") return;
+        outCount++;
+        const opt = document.createElement("option");
+        opt.value = d.deviceId;
+        opt.textContent = d.label || `Output ${outCount}`;
+        el.outputSelect.appendChild(opt);
+      });
+      if ([...el.outputSelect.options].some((o) => o.value === prevOut)) el.outputSelect.value = prevOut;
+    }
+  }
+
+  // --- 3-Chirp Median-Consensus Calibration Solver (Pure JS FFT + Analytic Env) ---
+  function solveCalibration({ recordBuf, probeBuf, sampleRate, preroll, spacing, numChirps }) {
+    const calLow = Math.min(600.0, 0.12 * sampleRate);
+    const calHigh = Math.min(5000.0, 0.45 * sampleRate);
+    const hp = designBiquadButterworth(calLow, sampleRate, "high");
+    const lp = designBiquadButterworth(calHigh, sampleRate, "low");
+
+    const recFilt = applyBiquadCascade(recordBuf, hp, lp);
+    const probeFilt = applyBiquadCascade(probeBuf, hp, lp);
+
+    const minLag = Math.floor(0.010 * sampleRate);
+    const maxLag = Math.floor(0.550 * sampleRate);
+    const probeLen = probeFilt.length;
+    const segLen = probeLen + maxLag;
+    const searchLen = maxLag - minLag;
+
+    let nfft = 1;
+    while (nfft < segLen + probeLen - 1) nfft <<= 1;
+
+    const pRe = new Float64Array(nfft);
+    const pIm = new Float64Array(nfft);
+    for (let i = 0; i < probeLen; i++) pRe[i] = probeFilt[i];
+    fftInPlace(pRe, pIm, false);
+
+    const normEnvs = [];
+    const indivLags = [];
+    const halfN = nfft >> 1;
+
+    for (let k = 0; k < numChirps; k++) {
+      const start = preroll + k * spacing;
+      if (start + segLen > recFilt.length) continue;
+
+      const sRe = new Float64Array(nfft);
+      const sIm = new Float64Array(nfft);
+      for (let i = 0; i < segLen; i++) sRe[i] = recFilt[start + i];
+      fftInPlace(sRe, sIm, false);
+
+      // Cross-correlation * Hilbert analytic multiplier
+      const cRe = new Float64Array(nfft);
+      const cIm = new Float64Array(nfft);
+      for (let i = 0; i <= halfN; i++) {
+        const mult = (i === 0 || i === halfN) ? 1.0 : 2.0;
+        // s * conj(p)
+        cRe[i] = (sRe[i] * pRe[i] + sIm[i] * pIm[i]) * mult;
+        cIm[i] = (sIm[i] * pRe[i] - sRe[i] * pIm[i]) * mult;
+      }
+      fftInPlace(cRe, cIm, true);
+
+      const env = new Float64Array(searchLen);
+      let bestIdx = 0, bestVal = -1;
+      for (let i = 0; i < searchLen; i++) {
+        const idx = minLag + i;
+        const mag = Math.hypot(cRe[idx], cIm[idx]);
+        env[i] = mag;
+        if (mag > bestVal) { bestVal = mag; bestIdx = i; }
+      }
+      const noise = medianOfArray(env) + 1e-9;
+      for (let i = 0; i < searchLen; i++) env[i] /= noise;
+      normEnvs.push(env);
+      indivLags.push(bestIdx + minLag);
+    }
+
+    if (normEnvs.length < 2) {
+      el.bpmDisplay.textContent = "CAL FAILED";
+      return;
+    }
+
+    let peakLag = minLag, peakSnr = 0;
+    const tmp = new Float64Array(normEnvs.length);
+    for (let i = 0; i < searchLen; i++) {
+      for (let c = 0; c < normEnvs.length; c++) tmp[c] = normEnvs[c][i];
+      tmp.sort();
+      const med = tmp.length === 3 ? tmp[1] : 0.5 * (tmp[0] + tmp[1]);
+      if (med > peakSnr) { peakSnr = med; peakLag = i + minLag; }
+    }
+
+    const tolSamples = Math.floor(0.005 * sampleRate);
+    const agreeCount = indivLags.filter((lag) => Math.abs(lag - peakLag) <= tolSamples).length;
+
+    if (peakSnr < 3.5 || agreeCount < 2) {
+      el.bpmDisplay.textContent = "CAL FAILED (LOW SNR)";
+      showToast("Weak chirp: turn up speaker volume and stay quiet for 2.4s.", 5000);
+      return;
+    }
+
+    const measuredMs = Math.round(((peakLag / sampleRate) * 1000.0) * 10) / 10;
+    el.rtSlider.value = Math.min(550, Math.max(0, measuredMs));
+    el.rtVal.textContent = `${measuredMs.toFixed(1)} ms`;
+    saveConfig();
+    if (workletNode) workletNode.port.postMessage({ type: "params", roundtripMs: measuredMs });
+    el.bpmDisplay.textContent = `CAL: ${measuredMs.toFixed(1)} ms`;
+    showToast(`Calibrated round-trip latency: ${measuredMs.toFixed(1)} ms`);
+    setTimeout(() => { if (audioCtx) resetListenState(); }, 1200);
+  }
+
+  // --- Canvas Rendering (~60 FPS) ---
+  const ctx = el.canvas.getContext("2d");
+
+  function resizeCanvas() {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = el.canvas.getBoundingClientRect();
+    el.canvas.width = Math.max(200, Math.floor(rect.width * dpr));
+    el.canvas.height = Math.max(120, Math.floor(rect.height * dpr));
+  }
+  window.addEventListener("resize", resizeCanvas);
+  resizeCanvas();
+
+  function drawScope() {
+    const w = el.canvas.width;
+    const h = el.canvas.height;
+    const n = plotEnv.length;
+
+    ctx.fillStyle = "#141414";
+    ctx.fillRect(0, 0, w, h);
+
+    if (n < 2) return;
+    const xScale = w / (n - 1);
+    const yScale = (h - 6) / 0.5;
+
+    // Blue vertical beat grid lines
+    if (metroState.locked && metroState.bpm) {
+      const beatSamples = activeSampleRate * (60.0 / metroState.bpm);
+      const windowSamples = n * BLOCK_SIZE;
+      const windowStart = totalSamples - windowSamples;
+      const nStart = Math.ceil((windowStart - metroState.visAnchor) / beatSamples);
+
+      ctx.save();
+      ctx.strokeStyle = "rgba(0, 180, 216, 0.75)";
+      ctx.lineWidth = Math.max(1, window.devicePixelRatio || 1);
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      for (let idx = 0; idx < 64; idx++) {
+        const beatPos = metroState.visAnchor + (nStart + idx) * beatSamples;
+        const blockX = (beatPos - windowStart) / BLOCK_SIZE;
+        if (blockX >= n) break;
+        if (blockX >= 0) {
+          const gx = blockX * xScale;
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, h);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Yellow dashed threshold line
+    const thresh = Number(el.threshSlider.value);
+    const yThresh = (h - 3) - Math.min(thresh, 0.5) * yScale;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255, 214, 10, 0.85)";
+    ctx.lineWidth = Math.max(1, window.devicePixelRatio || 1);
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(0, yThresh);
+    ctx.lineTo(w, yThresh);
+    ctx.stroke();
+    ctx.restore();
+
+    // Red onset spikes
+    const topY = (h - 3) - 0.48 * yScale;
+    ctx.strokeStyle = "#FF3B30";
+    ctx.lineWidth = Math.max(1.3, (window.devicePixelRatio || 1) * 1.1);
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      if (plotPeaks[i] > 0) {
+        const px = i * xScale;
+        ctx.moveTo(px, h - 3);
+        ctx.lineTo(px, topY);
+      }
+    }
+    ctx.stroke();
+
+    // Green envelope trace
+    ctx.strokeStyle = "#00FF41";
+    ctx.lineWidth = Math.max(1.5, (window.devicePixelRatio || 1) * 1.2);
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const v = Math.min(0.5, Math.max(0, plotEnv[i]));
+      const x = i * xScale;
+      const y = (h - 3) - v * yScale;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  function renderLoop() {
+    drawScope();
+    if (audioCtx) rafId = requestAnimationFrame(renderLoop);
+  }
+
+  function updateLeds() {
+    if (metroState.locked) {
+      el.leds.forEach((l) => (l.style.background = "#00FF41"));
+    } else if (metroState.armed) {
+      el.leds.forEach((l, i) => (l.style.background = i < 3 ? "#FF9F0A" : "#444"));
+    } else {
+      const c = Math.min(3, metroState.peakCount);
+      el.leds.forEach((l, i) => (l.style.background = i < c ? "#FFD60A" : "#444"));
+    }
+  }
+
+  // --- Screen Wake Lock (keeps Android screen awake during practice) ---
+  async function acquireWakeLock() {
+    try {
+      if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+    } catch {}
+  }
+  function releaseWakeLock() {
+    try { if (wakeLock) { wakeLock.release(); wakeLock = null; } } catch {}
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && audioCtx) acquireWakeLock();
+  });
+
+  // --- Audio Lifecycle ---
+  async function startAudio() {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error("Microphone API requires HTTPS or localhost.");
+      }
+
+      const constraints = {
+        audio: {
+          deviceId: el.inputSelect.value ? { exact: el.inputSelect.value } : undefined,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          channelCount: 1,
+        },
+      };
+      micStream = await navigator.mediaDevices.getUserMedia(constraints);
+      await populateDevices(false);
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioCtx({ latencyHint: "interactive" });
+      if (audioCtx.setSinkId && el.outputSelect.value) {
+        try { await audioCtx.setSinkId(el.outputSelect.value); } catch {}
+      }
+      if (audioCtx.state === "suspended") await audioCtx.resume();
+
+      activeSampleRate = audioCtx.sampleRate;
+      blocksInWindow = Math.floor((WINDOW_SEC * activeSampleRate) / BLOCK_SIZE);
+      plotEnv = new Float32Array(blocksInWindow);
+      plotPeaks = new Float32Array(blocksInWindow);
+      totalSamples = 0;
+
+      const blobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: "application/javascript" }));
+      await audioCtx.audioWorklet.addModule(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+
+      workletNode = new AudioWorkletNode(audioCtx, "taiko-processor", {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: {
+          threshold: Number(el.threshSlider.value),
+          roundtripMs: Number(el.rtSlider.value),
+          rudiment: el.rudimentSelect.value,
+        },
+      });
+
+      workletNode.port.onmessage = (e) => {
+        const msg = e.data;
+        if (msg.type === "vis") {
+          const pairs = msg.pairs;
+          const count = pairs.length >> 1;
+          totalSamples = msg.totalSamples;
+          if (count >= plotEnv.length) {
+            const off = (count - plotEnv.length) * 2;
+            for (let i = 0; i < plotEnv.length; i++) {
+              plotEnv[i] = pairs[off + i * 2];
+              plotPeaks[i] = pairs[off + i * 2 + 1];
+            }
+          } else {
+            plotEnv.copyWithin(0, count);
+            plotPeaks.copyWithin(0, count);
+            const base = plotEnv.length - count;
+            for (let i = 0; i < count; i++) {
+              plotEnv[base + i] = pairs[i * 2];
+              plotPeaks[base + i] = pairs[i * 2 + 1];
+            }
+          }
+        } else if (msg.type === "state") {
+          metroState = msg;
+          updateLeds();
+          if (msg.locked && msg.bpm) {
+            el.bpmDisplay.textContent = `${msg.bpm.toFixed(1)} BPM`;
+            el.manualBpm.value = msg.bpm.toFixed(1);
+          }
+        } else if (msg.type === "calDone") {
+          solveCalibration(msg);
+        }
+      };
+
+      const micSource = audioCtx.createMediaStreamSource(micStream);
+      micSource.connect(workletNode);
+      workletNode.connect(audioCtx.destination);
+
+      const baseMs = ((audioCtx.baseLatency || 0) + (audioCtx.outputLatency || 0)) * 1000;
+      el.driverInfo.textContent = `WebAudio | ${activeSampleRate} Hz | Out Latency: ${baseMs.toFixed(1)} ms`;
+
+      metroState = { locked: false, bpm: null, visAnchor: 0, armed: false, peakCount: 0 };
+      updateLeds();
+      el.bpmDisplay.textContent = "LISTENING...";
+      el.inputSelect.disabled = true;
+      el.outputSelect.disabled = true;
+      el.refreshBtn.disabled = true;
+      el.startBtn.disabled = true;
+      el.calBtn.disabled = false;
+      el.relistenBtn.disabled = false;
+      el.stopBtn.disabled = false;
+
+      saveConfig();
+      acquireWakeLock();
+      rafId = requestAnimationFrame(renderLoop);
+    } catch (err) {
+      stopAudio();
+      showToast(`Audio Error: ${err.message}`, 6000);
+    }
+  }
+
+  function stopAudio() {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
+    if (workletNode) {
+      try { workletNode.port.postMessage({ type: "stop" }); workletNode.disconnect(); } catch {}
+      workletNode = null;
+    }
+    if (micStream) {
+      micStream.getTracks().forEach((t) => t.stop());
+      micStream = null;
+    }
+    if (audioCtx) {
+      try { audioCtx.close(); } catch {}
+      audioCtx = null;
+    }
+    releaseWakeLock();
+
+    metroState = { locked: false, bpm: null, visAnchor: 0, armed: false, peakCount: 0 };
+    updateLeds();
+    plotEnv.fill(0);
+    plotPeaks.fill(0);
+    drawScope();
+
+    el.bpmDisplay.textContent = "--- BPM";
+    el.driverInfo.textContent = "Audio: Stopped";
+    el.manualBpm.value = "";
+    el.inputSelect.disabled = false;
+    el.outputSelect.disabled = false;
+    el.refreshBtn.disabled = false;
+    el.startBtn.disabled = false;
+    el.calBtn.disabled = true;
+    el.relistenBtn.disabled = true;
+    el.stopBtn.disabled = true;
+  }
+
+  function resetListenState() {
+    if (!workletNode) return;
+    workletNode.port.postMessage({ type: "reset" });
+    el.bpmDisplay.textContent = "LISTENING...";
+    el.manualBpm.value = "";
+  }
+
+  // --- UI Event Wiring ---
+  el.startBtn.addEventListener("click", startAudio);
+  el.stopBtn.addEventListener("click", stopAudio);
+  el.relistenBtn.addEventListener("click", resetListenState);
+  el.refreshBtn.addEventListener("click", () => populateDevices(false));
+
+  el.calBtn.addEventListener("click", () => {
+    if (!workletNode) return;
+    el.bpmDisplay.textContent = "CALIBRATING...";
+    showToast("Stay quiet for ~2.4s while 3 chirps play...", 2600);
+    workletNode.port.postMessage({ type: "startCal" });
+  });
+
+  el.applyBpmBtn.addEventListener("click", () => {
+    if (!workletNode) { showToast("Click START first."); return; }
+    const val = parseFloat(el.manualBpm.value);
+    if (!Number.isFinite(val) || val <= 0 || val > MAX_BPM) {
+      showToast(`Enter a BPM between 1 and ${MAX_BPM}.`);
+      return;
+    }
+    const rounded = Math.round(val * 10) / 10;
+    workletNode.port.postMessage({ type: "manualBpm", bpm: rounded });
+  });
+
+  el.rudimentSelect.addEventListener("change", () => {
+    if (workletNode) workletNode.port.postMessage({ type: "params", rudiment: el.rudimentSelect.value });
+  });
+
+  el.threshSlider.addEventListener("input", () => {
+    const v = Number(el.threshSlider.value);
+    el.threshVal.textContent = v.toFixed(3);
+    if (workletNode) workletNode.port.postMessage({ type: "params", threshold: v });
+    saveConfig();
+    if (!audioCtx) drawScope();
+  });
+
+  el.rtSlider.addEventListener("input", () => {
+    const v = Number(el.rtSlider.value);
+    el.rtVal.textContent = `${v.toFixed(1)} ms`;
+    if (workletNode) workletNode.port.postMessage({ type: "params", roundtripMs: v });
+    saveConfig();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.code === "Space" && document.activeElement !== el.manualBpm) {
+      e.preventDefault();
+      resetListenState();
+    }
+  });
+
+  populateDevices(true);
+  drawScope();
+
+  // Register offline PWA service worker
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+})();
+</script>
+</body>
+</html>
