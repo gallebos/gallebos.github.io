@@ -1,4 +1,4 @@
-const CACHE = "taiko-trainer-v1";
+const CACHE = "taiko-trainer-v3";
 const ASSETS = ["./", "./index.html", "./manifest.json"];
 
 self.addEventListener("install", (e) => {
