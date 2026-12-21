@@ -23,7 +23,7 @@
     * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       margin: 0;
-      padding: 12px 14px 20px;
+      padding: 8px 12px 12px;
       background: var(--bg);
       color: var(--text);
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
@@ -36,23 +36,23 @@
       max-width: 860px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 6px;
     }
     header { text-align: center; }
     h1 {
       margin: 0;
-      font-size: 1.55rem;
+      font-size: 1.4rem;
       letter-spacing: 1px;
       color: var(--green);
     }
     .bpm-display {
-      font-size: 1.5rem;
+      font-size: 1.4rem;
       font-weight: 700;
-      margin: 2px 0;
+      margin: 1px 0;
       color: #fff;
     }
     .driver-info {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       color: var(--muted);
       min-height: 1.1em;
     }
@@ -60,11 +60,11 @@
       display: flex;
       justify-content: center;
       gap: 14px;
-      margin-top: 6px;
+      margin-top: 4px;
     }
     .led {
-      width: 16px;
-      height: 16px;
+      width: 14px;
+      height: 14px;
       border-radius: 50%;
       background: #444;
       transition: background 0.08s;
@@ -73,10 +73,10 @@
       background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 10px 12px;
+      padding: 8px 10px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
     }
     .row {
       display: flex;
@@ -84,15 +84,26 @@
       align-items: center;
       gap: 8px;
     }
+    .rudiment-row {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .slider-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
     .field {
       display: flex;
       align-items: center;
-      gap: 6px;
-      flex: 1 1 180px;
+      gap: 5px;
+      flex: 1 1 160px;
       min-width: 0;
     }
     .field label {
-      font-size: 0.85rem;
+      font-size: 0.82rem;
       color: #ccc;
       white-space: nowrap;
     }
@@ -101,33 +112,35 @@
       color: #fff;
       border: 1px solid #484848;
       border-radius: 6px;
-      padding: 7px 8px;
-      font-size: 0.92rem;
+      padding: 6px 8px;
+      font-size: 0.9rem;
       width: 100%;
       min-width: 0;
     }
-    input[type="number"] { max-width: 90px; text-align: center; }
+    #categorySelect { flex: 0 0 112px; }
+    #rudimentSelect { flex: 1 1 0; }
+    input[type="number"] { max-width: 74px; text-align: center; }
     .slider-group {
-      flex: 1 1 220px;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 2px;
+      min-width: 0;
     }
     .slider-label {
       display: flex;
       justify-content: space-between;
-      font-size: 0.84rem;
+      font-size: 0.8rem;
       color: #ccc;
     }
     input[type="range"] {
       width: 100%;
       accent-color: var(--green);
-      height: 26px;
+      height: 22px;
       margin: 0;
     }
     canvas {
       width: 100%;
-      height: clamp(110px, 20vh, 210px);
+      height: clamp(110px, 20vh, 180px);
       background: #141414;
       border: 1px solid var(--border);
       border-radius: 8px;
@@ -136,31 +149,31 @@
     button {
       border: none;
       border-radius: 8px;
-      padding: 10px 14px;
-      font-size: 0.92rem;
+      padding: 8px 12px;
+      font-size: 0.88rem;
       font-weight: 700;
       color: #fff;
       cursor: pointer;
       user-select: none;
     }
     button:disabled { opacity: 0.42; cursor: not-allowed; }
-    .btn-blue { background: #007bff; padding: 8px 12px; }
-    .btn-gray { background: #4a4a4a; padding: 8px 12px; }
-    .btn-purple { background: #6f42c1; white-space: nowrap; }
+    .btn-blue { background: #007bff; }
+    .btn-gray { background: #4a4a4a; }
+    .btn-purple { background: #6f42c1; white-space: nowrap; margin-left: auto; }
     .btn-green { background: #28a745; }
     .btn-orange { background: #ff9800; }
     .btn-red { background: #dc3545; }
     .actions {
       display: grid;
       grid-template-columns: 1fr 1.3fr 1fr;
-      gap: 10px;
+      gap: 8px;
     }
-    .actions button { padding: 13px 8px; font-size: 0.98rem; }
+    .actions button { padding: 10px 8px; font-size: 0.94rem; }
     .toast {
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--yellow);
       text-align: center;
-      min-height: 1.2em;
+      min-height: 1.1em;
     }
   </style>
 </head>
@@ -191,22 +204,24 @@
         <button id="refreshBtn" class="btn-gray" type="button">Refresh</button>
       </div>
 
-      <div class="row">
-        <div class="field" style="flex: 0 1 auto;">
-          <label for="manualBpm">Manual BPM:</label>
-          <input id="manualBpm" type="number" min="1" max="440" step="0.5" placeholder="120" />
-          <button id="applyBpmBtn" class="btn-blue" type="button">Apply</button>
-        </div>
-        <div class="field">
-          <label for="rudimentSelect">Rudiment:</label>
-          <select id="rudimentSelect"></select>
-        </div>
+      <div class="rudiment-row">
+        <select id="categorySelect" aria-label="Rudiment category"></select>
+        <select id="rudimentSelect" aria-label="Rudiment"></select>
       </div>
 
       <div class="row">
+        <div class="field" style="flex: 0 1 auto;">
+          <label for="manualBpm">BPM:</label>
+          <input id="manualBpm" type="number" min="1" max="440" step="0.5" placeholder="120" />
+          <button id="applyBpmBtn" class="btn-blue" type="button">Apply</button>
+        </div>
+        <button id="calBtn" class="btn-purple" type="button" disabled>Auto-Calibrate</button>
+      </div>
+
+      <div class="slider-grid">
         <div class="slider-group">
           <div class="slider-label">
-            <span>Mic Threshold</span>
+            <span>Threshold</span>
             <strong id="threshVal">0.070</strong>
           </div>
           <input id="threshSlider" type="range" min="0.01" max="0.45" step="0.005" value="0.07" />
@@ -214,13 +229,11 @@
 
         <div class="slider-group">
           <div class="slider-label">
-            <span>Round-Trip Latency (ms)</span>
+            <span>Latency</span>
             <strong id="rtVal">40.0 ms</strong>
           </div>
           <input id="rtSlider" type="range" min="0" max="550" step="1" value="40" />
         </div>
-
-        <button id="calBtn" class="btn-purple" type="button" disabled>Auto-Calibrate</button>
       </div>
     </div>
 
@@ -243,15 +256,46 @@
   const BLOCK_SIZE = 256;
   const CONFIG_KEY = "taiko_trainer_config_v1";
 
-  const RUDIMENTS = {
+  const BASIC_RUDIMENTS = {
     "don": { beats: 1, counts_per_beat: 4, clicks: [0] },
     "doko": { beats: 1, counts_per_beat: 4, clicks: [0, 2] },
     "hayashi": { beats: 1, counts_per_beat: 3, clicks: [0, 2] },
     "don-doko": { beats: 2, counts_per_beat: 4, clicks: [0, 4, 6] },
     "don-doko-don-don": { beats: 4, counts_per_beat: 4, clicks: [0, 4, 6, 8, 12] },
     "yokaate": { beats: 2, counts_per_beat: 4, clicks: [0, 2, 6] },
+  };
+
+  const EXTENDED_RUDIMENTS = {
+    "3-beat accent": { beats: 1, counts_per_beat: 3, clicks: [0, 1, 2] },
+    "4-beat accent": { beats: 1, counts_per_beat: 4, clicks: [0, 1, 2, 3] },
+    "6-beat accent": { beats: 1, counts_per_beat: 6, clicks: [0, 1, 2, 3, 4, 5] },
+    "8-beat accent": { beats: 1, counts_per_beat: 8, clicks: [0, 1, 2, 3, 4, 5, 6, 7] },
+    "doko-don-don-don": { beats: 4, counts_per_beat: 4, clicks: [0, 2, 4, 8, 12] },
+    "doko-doko-don-don": { beats: 4, counts_per_beat: 4, clicks: [0, 2, 4, 6, 8, 12] },
     "yokaataate": { beats: 3, counts_per_beat: 4, clicks: [0, 2, 6, 10] },
   };
+
+  const RUDIMENT_CATEGORIES = {
+    "Basic": BASIC_RUDIMENTS,
+    "Extended": EXTENDED_RUDIMENTS,
+  };
+
+  const DEFAULT_CATEGORY = "Basic";
+  const DEFAULT_RUDIMENT = "don";
+
+  function findInitialRudiment(saved) {
+    const savedCat = saved.rudimentCategory;
+    const savedRud = saved.rudiment;
+    if (savedCat && RUDIMENT_CATEGORIES[savedCat] && RUDIMENT_CATEGORIES[savedCat][savedRud]) {
+      return [savedCat, savedRud];
+    }
+    if (savedRud) {
+      for (const [cat, items] of Object.entries(RUDIMENT_CATEGORIES)) {
+        if (items[savedRud]) return [cat, savedRud];
+      }
+    }
+    return [DEFAULT_CATEGORY, DEFAULT_RUDIMENT];
+  }
 
   // --- Shared Pure-Math DSP Helpers (Identical to Python main2.py) ---
   function designBiquadButterworth(fc, fs, btype) {
@@ -340,7 +384,15 @@
     const MAX_BPM = ${MAX_BPM};
     const SILENCE_RESET_SEC = 2.5;
     const VIS_BLOCK = ${BLOCK_SIZE};
-    const RUDIMENTS = ${JSON.stringify(RUDIMENTS)};
+    const RUDIMENT_CATEGORIES = ${JSON.stringify(RUDIMENT_CATEGORIES)};
+    const DEFAULT_CATEGORY = ${JSON.stringify(DEFAULT_CATEGORY)};
+    const DEFAULT_RUDIMENT = ${JSON.stringify(DEFAULT_RUDIMENT)};
+
+    function resolveRudiment(category, name) {
+      const catMap = RUDIMENT_CATEGORIES[category];
+      if (catMap && catMap[name]) return catMap[name];
+      return RUDIMENT_CATEGORIES[DEFAULT_CATEGORY][DEFAULT_RUDIMENT];
+    }
 
     function designBiquad(fc, fs, btype) {
       const w0 = (2.0 * Math.PI * fc) / fs;
@@ -367,7 +419,9 @@
         this.fs = sampleRate;
         this.threshold = opts.threshold ?? 0.07;
         this.roundtripMs = opts.roundtripMs ?? 40.0;
-        this.targetRudiment = opts.rudiment ?? "don";
+        this.targetCategory = opts.category ?? DEFAULT_CATEGORY;
+        this.targetRudiment = opts.rudiment ?? DEFAULT_RUDIMENT;
+        this.activeCategory = this.targetCategory;
         this.activeRudiment = this.targetRudiment;
 
         // Bandpass (800–6000 Hz)
@@ -383,16 +437,16 @@
         this.envAlpha = 1.0 - this.envDecay;
         this.envVal = 0;
 
-        // Precompute 60 ms click & accent sounds
-        const nClick = Math.floor(this.fs * 0.06);
+        // Precompute crisp 50 ms click & accent sounds for dense 6/8-subdivision patterns
+        const nClick = Math.floor(this.fs * 0.05);
         const fadeLen = Math.max(1, Math.floor(0.002 * this.fs));
         this.clickSound = new Float32Array(nClick);
         this.accentSound = new Float32Array(nClick);
         for (let i = 0; i < nClick; i++) {
           const t = i / this.fs;
           const fade = i >= nClick - fadeLen ? (nClick - 1 - i) / fadeLen : 1.0;
-          this.clickSound[i] = 0.45 * (Math.sin(2 * Math.PI * 800 * t) + 0.5 * Math.sin(2 * Math.PI * 1600 * t)) * Math.exp(-t * 50) * fade;
-          this.accentSound[i] = 0.70 * (Math.sin(2 * Math.PI * 1100 * t) + 0.5 * Math.sin(2 * Math.PI * 2200 * t)) * Math.exp(-t * 45) * fade;
+          this.clickSound[i] = 0.42 * (Math.sin(2 * Math.PI * 800 * t) + 0.5 * Math.sin(2 * Math.PI * 1600 * t)) * Math.exp(-t * 60) * fade;
+          this.accentSound[i] = 0.65 * (Math.sin(2 * Math.PI * 1100 * t) + 0.5 * Math.sin(2 * Math.PI * 2200 * t)) * Math.exp(-t * 55) * fade;
         }
 
         // Calibration sequence (0.40s pre-roll + 3 chirps @ 0.65s spacing)
@@ -438,7 +492,6 @@
           visualAnchorSample: 0,
         };
 
-        // Visual block accumulator (batches 256-sample blocks)
         this.visCount = 0;
         this.visMaxEnv = 0;
         this.visPeak = 0;
@@ -454,6 +507,7 @@
         } else if (msg.type === "params") {
           if (typeof msg.threshold === "number") this.threshold = msg.threshold;
           if (typeof msg.roundtripMs === "number") this.roundtripMs = msg.roundtripMs;
+          if (typeof msg.category === "string") this.targetCategory = msg.category;
           if (typeof msg.rudiment === "string") this.targetRudiment = msg.rudiment;
         } else if (msg.type === "reset") {
           this.metro = { running: false, bpm: null, samplesUntilNextCount: 0, currentCountIndex: 0, activeClicks: [], visualAnchorSample: 0 };
@@ -466,6 +520,7 @@
           this.armedBpm = null;
           this.predictedBeat4 = null;
           this.detectedPeaks = [];
+          this.activeCategory = this.targetCategory;
           this.activeRudiment = this.targetRudiment;
           this.metro = {
             running: true,
@@ -535,8 +590,9 @@
               const beatsAhead = Math.max(1, Math.ceil(elapsed / beatInt));
               const delaySamples = Math.max(0.0, beatsAhead * beatInt - elapsed);
 
+              this.activeCategory = this.targetCategory;
               this.activeRudiment = this.targetRudiment;
-              const rud = RUDIMENTS[this.activeRudiment] || RUDIMENTS.don;
+              const rud = resolveRudiment(this.activeCategory, this.activeRudiment);
               const cpb = rud.counts_per_beat;
               const totalCounts = rud.beats * cpb;
               const startCountIdx = ((beatsAhead - 1) * cpb) % totalCounts;
@@ -667,7 +723,6 @@
         this.envVal = env;
         this.totalSamples += frames;
 
-        // Auto-expire stale count-in peaks on silence
         if (
           this.metro.bpm === null &&
           this.detectedPeaks.length > 0 &&
@@ -679,7 +734,6 @@
           this._emitStatus();
         }
 
-        // Send visual updates (~2 blocks = 512 samples ≈ 11 ms)
         if (this.visBatch.length >= 4) {
           this.port.postMessage({
             type: "vis",
@@ -697,7 +751,7 @@
 
           while (currentFrame < frames && safety < 64) {
             safety++;
-            let rud = RUDIMENTS[this.activeRudiment] || RUDIMENTS.don;
+            let rud = resolveRudiment(this.activeCategory, this.activeRudiment);
             let cpb = rud.counts_per_beat;
             let clicks = rud.clicks;
             let totalCounts = rud.beats * cpb;
@@ -705,8 +759,9 @@
 
             if (this.metro.samplesUntilNextCount <= 0.5) {
               if (this.metro.currentCountIndex === 0) {
+                this.activeCategory = this.targetCategory;
                 this.activeRudiment = this.targetRudiment;
-                rud = RUDIMENTS[this.activeRudiment] || RUDIMENTS.don;
+                rud = resolveRudiment(this.activeCategory, this.activeRudiment);
                 cpb = rud.counts_per_beat;
                 clicks = rud.clicks;
                 totalCounts = rud.beats * cpb;
@@ -769,9 +824,10 @@
     outputSelect: document.getElementById("outputSelect"),
     outputField: document.getElementById("outputField"),
     refreshBtn: document.getElementById("refreshBtn"),
+    categorySelect: document.getElementById("categorySelect"),
+    rudimentSelect: document.getElementById("rudimentSelect"),
     manualBpm: document.getElementById("manualBpm"),
     applyBpmBtn: document.getElementById("applyBpmBtn"),
-    rudimentSelect: document.getElementById("rudimentSelect"),
     threshSlider: document.getElementById("threshSlider"),
     threshVal: document.getElementById("threshVal"),
     rtSlider: document.getElementById("rtSlider"),
@@ -784,14 +840,6 @@
     toast: document.getElementById("toast"),
   };
 
-  // Populate rudiments
-  Object.keys(RUDIMENTS).forEach((name) => {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    el.rudimentSelect.appendChild(opt);
-  });
-
   // Load saved config
   const cfg = (() => {
     try { return JSON.parse(localStorage.getItem(CONFIG_KEY) || "{}"); }
@@ -802,12 +850,44 @@
   el.threshVal.textContent = Number(el.threshSlider.value).toFixed(3);
   el.rtVal.textContent = `${Number(el.rtSlider.value).toFixed(1)} ms`;
 
+  // Hierarchical Rudiment Initialization
+  const [initCat, initRud] = findInitialRudiment(cfg);
+  const lastRudimentByCategory = {};
+  for (const [cat, items] of Object.entries(RUDIMENT_CATEGORIES)) {
+    lastRudimentByCategory[cat] = Object.keys(items)[0];
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = cat;
+    el.categorySelect.appendChild(opt);
+  }
+  lastRudimentByCategory[initCat] = initRud;
+
+  function populateRudimentsForCategory(category, selectedName) {
+    const items = Object.keys(RUDIMENT_CATEGORIES[category] || BASIC_RUDIMENTS);
+    el.rudimentSelect.innerHTML = "";
+    items.forEach((name) => {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      el.rudimentSelect.appendChild(opt);
+    });
+    const chosen = items.includes(selectedName) ? selectedName : items[0];
+    el.rudimentSelect.value = chosen;
+    lastRudimentByCategory[category] = chosen;
+    return chosen;
+  }
+
+  el.categorySelect.value = initCat;
+  populateRudimentsForCategory(initCat, initRud);
+
   function saveConfig() {
     const data = {
       threshold: Number(el.threshSlider.value),
       roundtripMs: Number(el.rtSlider.value),
       inputDeviceId: el.inputSelect.value || "",
       outputDeviceId: el.outputSelect.value || "",
+      rudimentCategory: el.categorySelect.value,
+      rudiment: el.rudimentSelect.value,
     };
     try { localStorage.setItem(CONFIG_KEY, JSON.stringify(data)); } catch {}
   }
@@ -864,7 +944,7 @@
       el.outputSelect.innerHTML = "";
       const defOut = document.createElement("option");
       defOut.value = "";
-      defOut.textContent = "Default Speaker / Headphones";
+      defOut.textContent = "Default Output";
       el.outputSelect.appendChild(defOut);
 
       let outCount = 0;
@@ -880,7 +960,7 @@
     }
   }
 
-  // --- 3-Chirp Median-Consensus Calibration Solver (Pure JS FFT + Analytic Env) ---
+  // --- 3-Chirp Median-Consensus Calibration Solver ---
   function solveCalibration({ recordBuf, probeBuf, sampleRate, preroll, spacing, numChirps }) {
     const calLow = Math.min(600.0, 0.12 * sampleRate);
     const calHigh = Math.min(5000.0, 0.45 * sampleRate);
@@ -917,12 +997,10 @@
       for (let i = 0; i < segLen; i++) sRe[i] = recFilt[start + i];
       fftInPlace(sRe, sIm, false);
 
-      // Cross-correlation * Hilbert analytic multiplier
       const cRe = new Float64Array(nfft);
       const cIm = new Float64Array(nfft);
       for (let i = 0; i <= halfN; i++) {
         const mult = (i === 0 || i === halfN) ? 1.0 : 2.0;
-        // s * conj(p)
         cRe[i] = (sRe[i] * pRe[i] + sIm[i] * pIm[i]) * mult;
         cIm[i] = (sIm[i] * pRe[i] - sRe[i] * pIm[i]) * mult;
       }
@@ -982,7 +1060,7 @@
     const dpr = window.devicePixelRatio || 1;
     const rect = el.canvas.getBoundingClientRect();
     el.canvas.width = Math.max(200, Math.floor(rect.width * dpr));
-    el.canvas.height = Math.max(120, Math.floor(rect.height * dpr));
+    el.canvas.height = Math.max(90, Math.floor(rect.height * dpr));
   }
   window.addEventListener("resize", resizeCanvas);
   resizeCanvas();
@@ -999,7 +1077,6 @@
     const xScale = w / (n - 1);
     const yScale = (h - 6) / 0.5;
 
-    // Blue vertical beat grid lines
     if (metroState.locked && metroState.bpm) {
       const beatSamples = activeSampleRate * (60.0 / metroState.bpm);
       const windowSamples = n * BLOCK_SIZE;
@@ -1025,7 +1102,6 @@
       ctx.restore();
     }
 
-    // Yellow dashed threshold line
     const thresh = Number(el.threshSlider.value);
     const yThresh = (h - 3) - Math.min(thresh, 0.5) * yScale;
     ctx.save();
@@ -1038,7 +1114,6 @@
     ctx.stroke();
     ctx.restore();
 
-    // Red onset spikes
     const topY = (h - 3) - 0.48 * yScale;
     ctx.strokeStyle = "#FF3B30";
     ctx.lineWidth = Math.max(1.3, (window.devicePixelRatio || 1) * 1.1);
@@ -1052,7 +1127,6 @@
     }
     ctx.stroke();
 
-    // Green envelope trace
     ctx.strokeStyle = "#00FF41";
     ctx.lineWidth = Math.max(1.5, (window.devicePixelRatio || 1) * 1.2);
     ctx.beginPath();
@@ -1082,7 +1156,7 @@
     }
   }
 
-  // --- Screen Wake Lock (keeps Android screen awake during practice) ---
+  // --- Screen Wake Lock ---
   async function acquireWakeLock() {
     try {
       if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
@@ -1138,6 +1212,7 @@
         processorOptions: {
           threshold: Number(el.threshSlider.value),
           roundtripMs: Number(el.rtSlider.value),
+          category: el.categorySelect.value,
           rudiment: el.rudimentSelect.value,
         },
       });
@@ -1267,8 +1342,23 @@
     workletNode.port.postMessage({ type: "manualBpm", bpm: rounded });
   });
 
+  el.categorySelect.addEventListener("change", () => {
+    const newCat = el.categorySelect.value;
+    const chosenRud = populateRudimentsForCategory(newCat, lastRudimentByCategory[newCat]);
+    if (workletNode) {
+      workletNode.port.postMessage({ type: "params", category: newCat, rudiment: chosenRud });
+    }
+    saveConfig();
+  });
+
   el.rudimentSelect.addEventListener("change", () => {
-    if (workletNode) workletNode.port.postMessage({ type: "params", rudiment: el.rudimentSelect.value });
+    const cat = el.categorySelect.value;
+    const rud = el.rudimentSelect.value;
+    lastRudimentByCategory[cat] = rud;
+    if (workletNode) {
+      workletNode.port.postMessage({ type: "params", category: cat, rudiment: rud });
+    }
+    saveConfig();
   });
 
   el.threshSlider.addEventListener("input", () => {
@@ -1296,7 +1386,6 @@
   populateDevices(true);
   drawScope();
 
-  // Register offline PWA service worker
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
   }
